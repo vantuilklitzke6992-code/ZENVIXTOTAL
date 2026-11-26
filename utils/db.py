@@ -1,8 +1,10 @@
+import ipaddress
 import os
 import re
 import sqlite3
 from typing import Any, cast
-from flask import g
+from urllib.parse import urlsplit
+from flask import current_app, g, has_app_context
 from werkzeug.security import generate_password_hash
 
 BASE_DIR = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
@@ -10,27 +12,137 @@ BASE_DIR = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
 DATABASE_PATH = os.path.join(BASE_DIR, "database.db")
 FORCE_SQLITE = False
 
+LOCAL_APP_ENVS = {"dev", "development", "test", "testing"}
+PROTECTED_APP_ENVS = {"prod", "production", "staging"}
 
-def using_postgres():
-    """Read DATABASE_URL at runtime so dotenv and hosting env vars are honored."""
-    if FORCE_SQLITE:
+
+def get_app_env():
+    """Return a normalized environment name for database selection."""
+    return os.getenv(
+        "APP_ENV",
+        os.getenv("FLASK_ENV", "development"),
+    ).strip().lower()
+
+
+def _valid_postgres_url(database_url):
+    if not database_url:
+        return False
+    try:
+        parsed = urlsplit(database_url)
+        if (
+            parsed.scheme not in {"postgres", "postgresql"}
+            or not parsed.netloc
+            or not parsed.path.startswith("/")
+            or not parsed.path[1:]
+            or parsed.path[1:] == "/"
+            or parsed.fragment
+        ):
+            return False
+
+        hostname = parsed.hostname
+        if not hostname or any(char.isspace() for char in hostname):
+            return False
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            try:
+                ascii_hostname = hostname.encode("idna").decode("ascii")
+            except UnicodeError:
+                return False
+            normalized_hostname = ascii_hostname.rstrip(".")
+            labels = normalized_hostname.split(".")
+            if (
+                not normalized_hostname
+                or len(normalized_hostname) > 253
+                or any(
+                    not label
+                    or len(label) > 63
+                    or re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+                    is None
+                    for label in labels
+                )
+                or (
+                    len(labels) == 4
+                    and all(label.isdigit() for label in labels)
+                )
+            ):
+                return False
+
+        authority = parsed.netloc.rsplit("@", 1)[-1]
+        if authority.startswith("["):
+            closing_bracket = authority.find("]")
+            if closing_bracket < 0:
+                return False
+            port_suffix = authority[closing_bracket + 1 :]
+            if port_suffix and not port_suffix.startswith(":"):
+                return False
+            if port_suffix == ":":
+                return False
+        elif ":" in authority:
+            if authority.count(":") != 1 or authority.endswith(":"):
+                return False
+            if not authority.rsplit(":", 1)[1].isdigit():
+                return False
+
+        port = parsed.port
+        return port is None or 1 <= port <= 65535
+    except (TypeError, ValueError):
         return False
 
+
+def _resolve_database_settings():
+    app_env = get_app_env()
     database_url = os.getenv("DATABASE_URL", "").strip()
     backend = os.getenv("DATABASE_BACKEND", "").strip().lower()
-    if backend in {"postgres", "postgresql"}:
-        return bool(database_url)
-    if backend == "sqlite":
-        return False
 
-    app_env = os.getenv("APP_ENV", os.getenv("FLASK_ENV", "development"))
-    is_development = app_env.strip().lower() in {
-        "dev",
-        "development",
-        "test",
-        "testing",
-    }
-    return not is_development and bool(database_url)
+    if backend not in {"", "sqlite", "postgres", "postgresql"}:
+        raise RuntimeError("DATABASE_BACKEND deve ser sqlite ou postgres.")
+
+    is_local = app_env in LOCAL_APP_ENVS
+    is_protected = app_env in PROTECTED_APP_ENVS or not is_local
+
+    if is_protected:
+        if backend == "sqlite" or FORCE_SQLITE:
+            raise RuntimeError(
+                "SQLite nao pode ser utilizado em ambiente protegido."
+            )
+        if not _valid_postgres_url(database_url):
+            raise RuntimeError(
+                "Configuracao de PostgreSQL ausente ou invalida "
+                "no ambiente protegido."
+            )
+        return "postgres", database_url
+
+    if FORCE_SQLITE or backend == "sqlite":
+        return "sqlite", None
+
+    if backend in {"postgres", "postgresql"}:
+        if not _valid_postgres_url(database_url):
+            raise RuntimeError(
+                "DATABASE_URL deve apontar para um PostgreSQL valido."
+            )
+        return "postgres", database_url
+    return "sqlite", None
+
+
+def resolve_database_config():
+    """Resolve the database backend without exposing or storing credentials."""
+    backend, _ = _resolve_database_settings()
+    return backend
+
+
+def validate_database_config():
+    """Return the validated backend and URL for the Flask app configuration."""
+    return _resolve_database_settings()
+
+
+def using_postgres():
+    """Return the backend fixed for the current Flask application."""
+    if has_app_context():
+        resolved_backend = current_app.config.get("DATABASE_BACKEND_RESOLVED")
+        if resolved_backend in {"sqlite", "postgres"}:
+            return resolved_backend == "postgres"
+    return resolve_database_config() == "postgres"
 
 
 def integrity_error_types():
@@ -213,10 +325,15 @@ def get_db():
 
             # Cast only the callable for Pylance; runtime behavior is unchanged.
             connect = cast(Any, psycopg.connect)
-            connection = connect(
-                os.getenv("DATABASE_URL", "").strip(),
-                row_factory=dict_row,
-            )
+            try:
+                connection = connect(
+                    current_app.config["DATABASE_URL_RESOLVED"],
+                    row_factory=dict_row,
+                )
+            except Exception:
+                raise RuntimeError(
+                    "Falha ao conectar ao PostgreSQL configurado."
+                ) from None
             g.db = _PostgresConnection(connection)
         else:
             g.db = sqlite3.connect(DATABASE_PATH)

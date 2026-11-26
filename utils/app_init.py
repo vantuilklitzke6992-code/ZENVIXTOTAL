@@ -8,7 +8,11 @@ from dotenv import load_dotenv
 from flask import Flask
 from flask_socketio import SocketIO
 
-from utils.db import init_db, ensure_admin_user
+from utils.db import (
+    ensure_admin_user,
+    init_db,
+    validate_database_config,
+)
 from utils.security import generate_csrf_token
 from utils.presence import online_users
 from routes import auth_bp, public_bp
@@ -49,6 +53,10 @@ app = Flask(
 
 app.config["ASSET_VERSION"] = "1.3"
 app.config["APP_ENV"] = APP_ENV
+(
+    app.config["DATABASE_BACKEND_RESOLVED"],
+    app.config["DATABASE_URL_RESOLVED"],
+) = validate_database_config()
 app.config["TEMPLATES_AUTO_RELOAD"] = DEVELOPMENT
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0 if DEVELOPMENT else 31536000
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER

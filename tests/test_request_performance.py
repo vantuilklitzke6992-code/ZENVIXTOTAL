@@ -8,25 +8,28 @@ from utils.db import get_db
 
 def test_development_uses_sqlite_unless_postgres_is_explicit(monkeypatch):
     monkeypatch.setattr(db_module, "FORCE_SQLITE", False)
-    monkeypatch.setenv("DATABASE_URL", "postgresql://test")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://test-host.example/test_db",
+    )
     monkeypatch.delenv("DATABASE_BACKEND", raising=False)
 
     monkeypatch.setenv("APP_ENV", "development")
-    assert not db_module.using_postgres()
+    assert db_module.resolve_database_config() == "sqlite"
 
     monkeypatch.setenv("APP_ENV", "production")
-    assert db_module.using_postgres()
+    assert db_module.resolve_database_config() == "postgres"
 
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("DATABASE_BACKEND", "postgres")
-    assert db_module.using_postgres()
+    assert db_module.resolve_database_config() == "postgres"
 
     monkeypatch.setenv("DATABASE_BACKEND", "sqlite")
-    assert not db_module.using_postgres()
+    assert db_module.resolve_database_config() == "sqlite"
 
     monkeypatch.setattr(db_module, "FORCE_SQLITE", True)
     monkeypatch.setenv("DATABASE_BACKEND", "postgres")
-    assert not db_module.using_postgres()
+    assert db_module.resolve_database_config() == "sqlite"
 
 
 def test_static_requests_do_not_open_a_database_connection(monkeypatch):
