@@ -1017,7 +1017,7 @@ def admin_view_document(user_id, document_type):
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    # Temporary compatibility for files uploaded before private storage.
+    # TODO: Remove this fallback after confirming the production migration is complete.
     safe_name = os.path.basename(filename)
     for legacy_folder in (PRIVATE_UPLOAD_FOLDER, UPLOAD_FOLDER):
         if os.path.isfile(os.path.join(legacy_folder, safe_name)):
