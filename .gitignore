@@ -7,6 +7,7 @@ database.db
 .env
 static/uploads/*
 !static/uploads/.gitkeep
+instance/uploads_privados/
 
 database_backup.db
 

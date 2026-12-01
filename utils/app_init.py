@@ -29,6 +29,20 @@ UPLOAD_FOLDER = os.path.join(
     "static",
     "uploads"
 )
+PRIVATE_UPLOAD_FOLDER = os.path.abspath(os.getenv(
+    "PRIVATE_UPLOAD_FOLDER",
+    os.path.join(BASE_DIR, "instance", "uploads_privados"),
+))
+STATIC_FOLDER = os.path.abspath(os.path.join(BASE_DIR, "static"))
+try:
+    private_folder_is_static = (
+        os.path.commonpath([PRIVATE_UPLOAD_FOLDER, STATIC_FOLDER])
+        == STATIC_FOLDER
+    )
+except ValueError:
+    private_folder_is_static = False
+if private_folder_is_static:
+    raise RuntimeError("PRIVATE_UPLOAD_FOLDER deve ficar fora de static/.")
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "pdf"}
 
@@ -60,6 +74,8 @@ app.config["APP_ENV"] = APP_ENV
 app.config["TEMPLATES_AUTO_RELOAD"] = DEVELOPMENT
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0 if DEVELOPMENT else 31536000
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
+app.config["PRIVATE_UPLOAD_FOLDER"] = PRIVATE_UPLOAD_FOLDER
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
 app.secret_key = os.getenv("SECRET_KEY")
 

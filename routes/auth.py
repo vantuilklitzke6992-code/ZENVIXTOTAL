@@ -9,10 +9,10 @@ from flask import (
     current_app,
 )
 from werkzeug.security import generate_password_hash, check_password_hash
-from werkzeug.utils import secure_filename
 from utils.db import get_db
 from utils.security import validate_csrf_token
 from utils.presence import online_users
+from utils.uploads import inspect_upload
 import json
 import os
 import re
@@ -77,14 +77,26 @@ def has_nonempty_upload(file_storage):
         return False
 
 
-def save_uploaded_file(file_storage, file_validator=allowed_file):
+def save_uploaded_file(file_storage, file_validator=allowed_file, private=False):
     if not file_storage or file_storage.filename == "":
         return None
 
     if not file_validator(file_storage.filename):
         return None
 
-    filename = secure_filename(file_storage.filename)
+    allowed_extensions = (
+        {"png", "jpg", "jpeg", "pdf"}
+        if file_validator is allowed_file
+        else {"png", "jpg", "jpeg"}
+    )
+    upload = inspect_upload(file_storage, allowed_extensions)
+    if not upload:
+        return None
+    filename, mimetype, content = upload
+
+    if private:
+        return filename, mimetype, content
+
     upload_folder = current_app.config.get("UPLOAD_FOLDER")
 
     if not upload_folder:
@@ -92,7 +104,8 @@ def save_uploaded_file(file_storage, file_validator=allowed_file):
 
     os.makedirs(upload_folder, exist_ok=True)
     filepath = os.path.join(upload_folder, filename)
-    file_storage.save(filepath)
+    with open(filepath, "wb") as uploaded_file:
+        uploaded_file.write(content)
 
     return filename
 
@@ -392,8 +405,21 @@ def cadastro():
                 form_data, tipo, current_step
             )
 
-        documento_filename = save_uploaded_file(documento)
-        documento_empresa_filename = save_uploaded_file(documento_empresa)
+        documento_upload = save_uploaded_file(documento, private=True)
+        documento_empresa_upload = save_uploaded_file(
+            documento_empresa, private=True
+        )
+        documento_filename = documento_upload[0] if documento_upload else None
+        documento_empresa_filename = (
+            documento_empresa_upload[0] if documento_empresa_upload else None
+        )
+
+        if documento and documento.filename and not documento_upload:
+            flash("O conteúdo do documento não corresponde ao formato informado.", "error")
+            return _registration_error_redirect(form_data, tipo, 3)
+        if documento_empresa and documento_empresa.filename and not documento_empresa_upload:
+            flash("O conteúdo do documento da empresa não corresponde ao formato informado.", "error")
+            return _registration_error_redirect(form_data, tipo, 3)
 
         foto_perfil = save_uploaded_file(
             foto_perfil_file,
@@ -404,6 +430,13 @@ def cadastro():
             logo_empresa_file,
             allowed_image_file,
         )
+
+        if foto_perfil_file and foto_perfil_file.filename and not foto_perfil:
+            flash("O conteúdo da foto não corresponde a PNG ou JPEG.", "error")
+            return _registration_error_redirect(form_data, tipo, 3)
+        if logo_empresa_file and logo_empresa_file.filename and not logo_empresa:
+            flash("O conteúdo do logo não corresponde a PNG ou JPEG.", "error")
+            return _registration_error_redirect(form_data, tipo, 3)
 
         senha_segura = generate_password_hash(senha)
 
@@ -435,6 +468,22 @@ def cadastro():
                 approval_status,
             ),
         )
+
+        user_id = db.execute(
+            "SELECT id FROM usuarios WHERE email = ?", (email,)
+        ).fetchone()["id"]
+        for document_type, upload in (
+            ("profissional", documento_upload),
+            ("empresa", documento_empresa_upload),
+        ):
+            if upload:
+                filename, mimetype, content = upload
+                db.execute(
+                    "INSERT INTO documentos_privados "
+                    "(usuario_id, tipo, nome_arquivo, mimetype, conteudo) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (user_id, document_type, filename, mimetype, content),
+                )
 
         db.commit()
 

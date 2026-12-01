@@ -650,6 +650,19 @@ def init_db():
         )
     """)
 
+    document_blob_type = "BYTEA" if using_postgres() else "BLOB"
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS documentos_privados (
+            usuario_id INTEGER NOT NULL,
+            tipo TEXT NOT NULL,
+            nome_arquivo TEXT NOT NULL,
+            mimetype TEXT NOT NULL,
+            conteudo {document_blob_type} NOT NULL,
+            PRIMARY KEY (usuario_id, tipo),
+            FOREIGN KEY(usuario_id) REFERENCES usuarios(id)
+        )
+    """)
+
     db.execute("""
         CREATE TABLE IF NOT EXISTS servicos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

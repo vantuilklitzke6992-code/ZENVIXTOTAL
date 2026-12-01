@@ -50,8 +50,10 @@ def test_registration_stores_canonical_initial_city(
     monkeypatch.setattr(
         auth_routes,
         "save_uploaded_file",
-        lambda file_storage, file_validator=auth_routes.allowed_file: (
-            "test-document.pdf" if file_storage else None
+        lambda file_storage, file_validator=auth_routes.allowed_file, private=False: (
+            ("test-document.pdf", "application/pdf", b"document")
+            if file_storage and private
+            else ("test-document.pdf" if file_storage else None)
         ),
     )
     form_data = {

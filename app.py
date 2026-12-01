@@ -7,11 +7,13 @@ from flask import (
     session,
     flash,
     jsonify,
+    abort,
+    send_file,
     send_from_directory,
 )
 from flask_socketio import join_room
 from werkzeug.security import generate_password_hash, check_password_hash
-from werkzeug.utils import secure_filename
+from io import BytesIO
 import sqlite3
 import os
 import threading
@@ -26,7 +28,9 @@ from utils.app_init import (
     ADMIN_USER_TYPE,
     UPLOAD_FOLDER,
     ALLOWED_EXTENSIONS,
+    PRIVATE_UPLOAD_FOLDER,
 )
+from utils.uploads import inspect_upload
 from utils.db import get_db, close_db, integrity_error_types
 from utils.security import generate_csrf_token, validate_csrf_token
 from utils.presence import online_users
@@ -820,10 +824,14 @@ def save_uploaded_file(file_storage):
         return None
     if not allowed_file(file_storage.filename):
         return None
-    filename = secure_filename(file_storage.filename)
-    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-    filepath = os.path.join(UPLOAD_FOLDER, filename)
-    file_storage.save(filepath)
+    upload = inspect_upload(file_storage, ALLOWED_EXTENSIONS)
+    if not upload:
+        return None
+    filename, _mimetype, content = upload
+    os.makedirs(PRIVATE_UPLOAD_FOLDER, exist_ok=True)
+    filepath = os.path.join(PRIVATE_UPLOAD_FOLDER, filename)
+    with open(filepath, "wb") as uploaded_file:
+        uploaded_file.write(content)
     return filename
 
 
@@ -839,6 +847,16 @@ def user_has_reviewed_service(service_id):
 def before_request():
     g.header_user = None
     if request.endpoint == "static":
+        static_filename = request.view_args.get("filename", "")
+        if static_filename.startswith("uploads/"):
+            upload_name = os.path.basename(static_filename)
+            is_private_document = get_db().execute(
+                "SELECT 1 FROM usuarios WHERE documento = ? "
+                "OR documento_empresa = ? LIMIT 1",
+                (upload_name, upload_name),
+            ).fetchone()
+            if is_private_document:
+                abort(404)
         return
 
     user_id = session.get("user_id")
@@ -852,6 +870,12 @@ def before_request():
         session["approval_status"] = user["approval_status"] or "Ativo"
         session["user_name"] = user["nome"]
         session["user_type"] = user["tipo"]
+
+
+@app.errorhandler(413)
+def upload_too_large(_error):
+    flash("O arquivo enviado excede o limite de 16 MB.", "error")
+    return redirect(url_for("auth.cadastro"))
 
 
 @app.teardown_appcontext
@@ -976,9 +1000,35 @@ def admin_view_document(user_id, document_type):
         flash("Nenhum documento foi enviado para este cadastro.", "info")
         return redirect(url_for("admin_panel"))
 
-    return send_from_directory(
-        UPLOAD_FOLDER, os.path.basename(filename), as_attachment=False
-    )
+    db = get_db()
+    private_document = db.execute(
+        "SELECT nome_arquivo, mimetype, conteudo FROM documentos_privados "
+        "WHERE usuario_id = ? AND tipo = ?",
+        (user_id, document_type),
+    ).fetchone()
+    if private_document:
+        response = send_file(
+            BytesIO(private_document["conteudo"]),
+            mimetype=private_document["mimetype"],
+            download_name=private_document["nome_arquivo"],
+            as_attachment=False,
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # Temporary compatibility for files uploaded before private storage.
+    safe_name = os.path.basename(filename)
+    for legacy_folder in (PRIVATE_UPLOAD_FOLDER, UPLOAD_FOLDER):
+        if os.path.isfile(os.path.join(legacy_folder, safe_name)):
+            response = send_from_directory(
+                legacy_folder, safe_name, as_attachment=False
+            )
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Cache-Control"] = "no-store"
+            return response
+    flash("Documento não encontrado no armazenamento.", "error")
+    return redirect(url_for("admin_panel"))
 
 
 @app.route("/admin/aprovar-usuario/<int:user_id>", methods=["POST"])
