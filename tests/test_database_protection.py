@@ -5,7 +5,7 @@ import pytest
 from flask import Flask
 
 import utils.db as db_module
-from utils.app_init import app
+from utils.app_init import app, configure_security_settings
 
 
 @pytest.mark.parametrize("app_env", ["production", "prod", "staging", "qa", ""])
@@ -330,3 +330,37 @@ def test_two_postgres_apps_keep_independent_urls(monkeypatch):
 
     assert [args[0][0] for args in connect_calls] == [first_url, second_url]
     assert len(fake_connections) == 2
+
+
+def test_production_without_secret_key_fails_clearly():
+    flask_app = Flask("missing-secret-test")
+
+    with pytest.raises(RuntimeError, match="SECRET_KEY é obrigatória em produção"):
+        configure_security_settings(
+            flask_app,
+            "production",
+            "",
+            "https://zenvix.example",
+        )
+
+
+def test_production_rejects_wildcard_socket_origin():
+    flask_app = Flask("wildcard-origin-test")
+
+    with pytest.raises(RuntimeError, match="SOCKET_ALLOWED_ORIGINS"):
+        configure_security_settings(flask_app, "production", "test-secret", "*")
+
+
+def test_production_session_cookie_security_settings():
+    flask_app = Flask("production-cookie-test")
+
+    configure_security_settings(
+        flask_app,
+        "production",
+        "test-secret",
+        "https://zenvix.example,https://www.zenvix.example",
+    )
+
+    assert flask_app.config["SESSION_COOKIE_HTTPONLY"] is True
+    assert flask_app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
+    assert flask_app.config["SESSION_COOKIE_SECURE"] is True

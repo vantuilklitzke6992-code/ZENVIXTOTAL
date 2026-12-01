@@ -1,4 +1,5 @@
 import os
+import secrets
 import webbrowser
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -59,6 +60,40 @@ DEVELOPMENT = APP_ENV in {"dev", "development"}
 DEBUG = os.getenv("FLASK_DEBUG", "1" if DEVELOPMENT else "0") == "1"
 
 
+def configure_security_settings(flask_app, app_env, secret_key, socket_origins):
+    normalized_env = (app_env or "").strip().lower()
+    is_production = normalized_env in {"prod", "production"}
+    resolved_secret = (secret_key or "").strip()
+
+    if not resolved_secret:
+        if is_production:
+            raise RuntimeError("SECRET_KEY é obrigatória em produção.")
+        resolved_secret = secrets.token_hex(32)
+        print(
+            "AVISO: SECRET_KEY vazia fora de produção; "
+            "foi gerada uma chave aleatória para esta execução."
+        )
+
+    flask_app.secret_key = resolved_secret
+    flask_app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=normalized_env
+        not in {"dev", "development", "test", "testing"},
+    )
+
+    origins = [
+        origin.strip()
+        for origin in (socket_origins or "").split(",")
+        if origin.strip()
+    ]
+    if is_production and (not origins or "*" in origins):
+        raise RuntimeError(
+            "SOCKET_ALLOWED_ORIGINS deve conter domínios explícitos em produção."
+        )
+    return origins or "*"
+
+
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, "templates"),
@@ -67,6 +102,12 @@ app = Flask(
 
 app.config["ASSET_VERSION"] = "1.3"
 app.config["APP_ENV"] = APP_ENV
+SOCKET_ALLOWED_ORIGINS = configure_security_settings(
+    app,
+    APP_ENV,
+    os.getenv("SECRET_KEY"),
+    os.getenv("SOCKET_ALLOWED_ORIGINS"),
+)
 (
     app.config["DATABASE_BACKEND_RESOLVED"],
     app.config["DATABASE_URL_RESOLVED"],
@@ -77,11 +118,9 @@ app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 app.config["PRIVATE_UPLOAD_FOLDER"] = PRIVATE_UPLOAD_FOLDER
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
-app.secret_key = os.getenv("SECRET_KEY")
-
 socketio = SocketIO(
     app,
-    cors_allowed_origins="*",
+    cors_allowed_origins=SOCKET_ALLOWED_ORIGINS,
     async_mode="threading" if DEVELOPMENT else None,
 )
 

@@ -4,13 +4,16 @@ on:
   push:
     branches:
       - limpeza-tcc
+      - correcoes-seguranca
 
 jobs:
   test:
     name: Testes
     runs-on: ubuntu-latest
     env:
+      APP_ENV: test
       SECRET_KEY: test-secret-key
+      SOCKET_ALLOWED_ORIGINS: http://localhost
 
     steps:
       - name: Baixar código
@@ -30,6 +33,7 @@ jobs:
   docker:
     name: Build e publicação Docker
     needs: test
+    if: github.ref == 'refs/heads/limpeza-tcc'
     runs-on: ubuntu-latest
 
     steps:
@@ -51,6 +55,7 @@ jobs:
   deploy:
     name: Deploy no Render
     needs: docker
+    if: github.ref == 'refs/heads/limpeza-tcc'
     runs-on: ubuntu-latest
 
     steps:
