@@ -27,10 +27,8 @@ from utils.app_init import (
     PORT,
     ADMIN_USER_TYPE,
     UPLOAD_FOLDER,
-    ALLOWED_EXTENSIONS,
     PRIVATE_UPLOAD_FOLDER,
 )
-from utils.uploads import inspect_upload
 from utils.db import get_db, close_db, integrity_error_types
 from utils.security import generate_csrf_token, validate_csrf_token
 from utils.presence import online_users
@@ -73,6 +71,13 @@ def get_pending_users():
     db = get_db()
     return db.execute(
         "SELECT * FROM usuarios WHERE tipo IN ('profissional', 'empresa') AND approval_status = 'Pendente' ORDER BY tipo, nome"
+    ).fetchall()
+
+
+def get_deletion_requests():
+    db = get_db()
+    return db.execute(
+        "SELECT * FROM usuarios WHERE deletion_requested = 1 ORDER BY nome"
     ).fetchall()
 
 
@@ -815,26 +820,6 @@ def chat_index():
     )
 
 
-def allowed_file(filename):
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
-
-
-def save_uploaded_file(file_storage):
-    if not file_storage or file_storage.filename == "":
-        return None
-    if not allowed_file(file_storage.filename):
-        return None
-    upload = inspect_upload(file_storage, ALLOWED_EXTENSIONS)
-    if not upload:
-        return None
-    filename, _mimetype, content = upload
-    os.makedirs(PRIVATE_UPLOAD_FOLDER, exist_ok=True)
-    filepath = os.path.join(PRIVATE_UPLOAD_FOLDER, filename)
-    with open(filepath, "wb") as uploaded_file:
-        uploaded_file.write(content)
-    return filename
-
-
 def user_has_reviewed_service(service_id):
     db = get_db()
     row = db.execute(
@@ -972,12 +957,14 @@ def admin_panel():
 
     search = request.args.get("q", "").strip()
     pending_users = get_pending_users()
+    deletion_requests = get_deletion_requests()
     metrics = get_system_metrics()
     all_users = get_all_users(search=search)
     categories = get_categories()
     return render_template(
         "admin/dashboard.html",
         pending_users=pending_users,
+        deletion_requests=deletion_requests,
         metrics=metrics,
         all_users=all_users,
         categories=categories,
@@ -1347,11 +1334,13 @@ def admin_remove_user(user_id):
         return redirect(url_for("admin_panel"))
 
     db = get_db()
+    legacy_filenames = _delete_user_documents(db, user)
     db.execute(
         "UPDATE usuarios SET approval_status = 'Removado', status_online = 'offline' WHERE id = ?",
         (user_id,),
     )
     db.commit()
+    _delete_unreferenced_legacy_files(db, user_id, legacy_filenames)
     flash("Usuário removido com sucesso.", "success")
     return redirect(url_for("admin_panel"))
 
@@ -1470,12 +1459,86 @@ def admin_reject_user(user_id):
 
     motivo = request.form.get("motivo", "").strip()
     db = get_db()
+    user = get_user_by_id(user_id)
+    if not user:
+        flash("Usuário não encontrado.", "error")
+        return redirect(url_for("admin_panel"))
+
+    legacy_filenames = _delete_user_documents(db, user)
     db.execute(
         "UPDATE usuarios SET approval_status = 'Recusado', rejection_reason = ? WHERE id = ?",
         (motivo or "Requisição recusada.", user_id),
     )
     db.commit()
+    _delete_unreferenced_legacy_files(db, user_id, legacy_filenames)
     flash("Usuário recusado com sucesso.", "success")
+    return redirect(url_for("admin_panel"))
+
+
+def _delete_user_documents(db, user):
+    # LGPD document cleanup does not anonymize name, email, or telephone.
+    legacy_filenames = {
+        os.path.basename(user[field])
+        for field in ("documento", "documento_empresa")
+        if user[field]
+    }
+    private_files = db.execute(
+        "SELECT nome_arquivo FROM documentos_privados WHERE usuario_id = ?",
+        (user["id"],),
+    ).fetchall()
+    legacy_filenames.update(
+        os.path.basename(row["nome_arquivo"])
+        for row in private_files
+        if row["nome_arquivo"]
+    )
+    db.execute(
+        "DELETE FROM documentos_privados WHERE usuario_id = ?",
+        (user["id"],),
+    )
+    return legacy_filenames
+
+
+def _delete_unreferenced_legacy_files(db, user_id, filenames):
+    for filename in filenames:
+        still_referenced = db.execute(
+            "SELECT 1 FROM usuarios WHERE id != ? "
+            "AND (documento = ? OR documento_empresa = ?) LIMIT 1",
+            (user_id, filename, filename),
+        ).fetchone()
+        if still_referenced:
+            continue
+        for folder in (PRIVATE_UPLOAD_FOLDER, UPLOAD_FOLDER):
+            path = os.path.join(folder, filename)
+            if os.path.isfile(path):
+                os.remove(path)
+
+
+@app.route("/admin/processar-exclusao/<int:user_id>", methods=["POST"])
+def admin_process_deletion_request(user_id):
+    if not validate_csrf_token():
+        flash("Token de segurança inválido. Tente novamente.", "error")
+        return redirect(url_for("admin_panel"))
+
+    if "user_id" not in session or session.get("user_type") != ADMIN_USER_TYPE:
+        flash("Acesso restrito ao administrador.", "error")
+        return redirect(url_for("auth.login"))
+
+    user = get_user_by_id(user_id)
+    if not user or not user["deletion_requested"]:
+        flash("Solicitação de exclusão não encontrada.", "error")
+        return redirect(url_for("admin_panel"))
+
+    db = get_db()
+    legacy_filenames = _delete_user_documents(db, user)
+    # TODO: Keep the historical status spelling "Removado" pending status cleanup.
+    db.execute(
+        "UPDATE usuarios SET approval_status = 'Removado', "
+        "status_online = 'offline', deletion_requested = 0 WHERE id = ?",
+        (user_id,),
+    )
+    db.commit()
+    _delete_unreferenced_legacy_files(db, user_id, legacy_filenames)
+    flash("Solicitação de exclusão processada.", "success")
     return redirect(url_for("admin_panel"))
 
 

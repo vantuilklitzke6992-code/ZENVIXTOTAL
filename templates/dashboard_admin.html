@@ -16,6 +16,7 @@
             <a href="#overview">Visão geral</a>
             <a href="#usuarios">Usuários</a>
             <a href="#aprovacoes">Aprovações</a>
+            <a href="#exclusoes">Solicitações LGPD</a>
             <a href="#categorias">Categorias</a>
             <a href="/chat">Chat</a>
         </nav>
@@ -165,6 +166,42 @@
             <div class="empty-state">
                 <p>Nenhum profissional ou empresa aguardando aprovação.</p>
             </div>
+            {% endif %}
+        </section>
+
+        <section class="dashboard-panel" id="exclusoes">
+            <div class="panel-header">
+                <div>
+                    <span class="panel-label">LGPD</span>
+                    <h2>Solicitações de exclusão</h2>
+                </div>
+                <p>Ao processar, os documentos enviados são apagados; nome, e-mail e telefone permanecem cadastrados.</p>
+            </div>
+            {% if deletion_requests %}
+            <div class="table-wrapper">
+                <table class="dashboard-table">
+                    <thead>
+                        <tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Ação</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for user in deletion_requests %}
+                        <tr>
+                            <td>{{ user.nome }}</td>
+                            <td>{{ user.email }}</td>
+                            <td>{{ user.telefone or '—' }}</td>
+                            <td>
+                                <form action="/admin/processar-exclusao/{{ user.id }}" method="post" class="inline-form">
+                                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                                    <button type="submit" class="button button-danger button-small">Processar exclusão</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="empty-state"><p>Nenhuma solicitação de exclusão pendente.</p></div>
             {% endif %}
         </section>
 
