@@ -25,18 +25,25 @@ DATABASE_URL=<URL_DO_BANCO_DE_PRODUCAO>
 
 Use a URL fornecida pelo banco de produção. `SOCKET_ALLOWED_ORIGINS` deve listar as origens exatas permitidas, separadas por vírgula; não use `*` em produção. Mantenha `SECRET_KEY` privada e estável entre reinícios e deploys.
 
-## 3. Ordem do merge e deploy
+## 3. Baixar os documentos antigos
+
+Antes do merge, entre no painel como admin e, para cada usuário que tenha documento, abra a rota correspondente: `/admin/documento/<id>/profissional` ou `/admin/documento/<id>/empresa`. Salve cada arquivo numa pasta local e use o caminho absoluto dessa pasta como `LEGACY_UPLOAD_FOLDER` ao rodar a migração.
+
+No plano gratuito do Render, o disco é apagado a cada deploy. Por isso, baixe os documentos antigos para o computador local antes do merge, enquanto os arquivos ainda estão disponíveis. Se algum documento não for encontrado depois, será necessário pedir ao usuário que o envie novamente.
+
+## 4. Ordem do merge e deploy
 
 1. Confira o backup do banco e a disponibilidade dos uploads legados.
-2. Revise e faça merge de `correcoes-seguranca` na branch de produção definida pelo repositório.
-3. Aguarde o deploy do Render e confirme nos logs que a aplicação iniciou com as variáveis de produção.
-4. Rode a migração de documentos descrita abaixo contra o banco de produção e confira o relatório.
-5. Valide login, cadastro, painel administrativo e acesso aos documentos migrados.
-6. Só depois da validação e do backup confirmado, remova o fallback de arquivos legado em uma alteração posterior, conforme indicado no TODO do código.
+2. Teste login, cadastro e painel admin autenticado em ambiente local com `APP_ENV=development` antes do merge.
+3. Revise e faça merge de `correcoes-seguranca` em `limpeza-tcc`. Esse merge dispara o deploy pelo GitHub Actions, que executa testes, constrói a imagem Docker e faz o deploy no Render.
+4. Aguarde o deploy do Render e confirme nos logs que a aplicação iniciou com as variáveis de produção.
+5. Rode a migração de documentos descrita abaixo contra o banco de produção e confira o relatório.
+6. Valide login, cadastro, painel administrativo e acesso aos documentos migrados.
+7. Só depois da validação e do backup confirmado, remova o fallback de arquivos legado em uma alteração posterior, conforme indicado no TODO do código.
 
-## 4. Migre os documentos existentes
+## 5. Migre os documentos existentes
 
-Execute o comando no ambiente do serviço, com o mesmo `DATABASE_URL` de produção e o diretório que contém os uploads antigos. Defina `LEGACY_UPLOAD_FOLDER` para o caminho absoluto real desse diretório:
+Rode o comando no computador local, com o `DATABASE_URL` de produção e as variáveis `APP_ENV`, `SECRET_KEY` e `SOCKET_ALLOWED_ORIGINS` definidas; o app exige as três ao iniciar. Faça um backup do banco antes de executar, pois o script grava diretamente no banco de produção. Defina `LEGACY_UPLOAD_FOLDER` para o caminho absoluto da pasta local onde salvou os documentos antigos:
 
 ```sh
 LEGACY_UPLOAD_FOLDER=<CAMINHO_ABSOLUTO_DOS_UPLOADS_LEGADOS> python scripts/migrate_existing_documents.py
@@ -44,6 +51,6 @@ LEGACY_UPLOAD_FOLDER=<CAMINHO_ABSOLUTO_DOS_UPLOADS_LEGADOS> python scripts/migra
 
 O script copia os documentos válidos para `documentos_privados` e não apaga os arquivos de origem. Confira as contagens de documentos copiados, já presentes e não encontrados ou inválidos. Resolva os itens reportados e rode novamente quando necessário; os documentos já migrados são ignorados. Mantenha os uploads antigos disponíveis até concluir as verificações.
 
-## 5. Remova o fallback após a migração
+## 6. Remova o fallback após a migração
 
 Em `app.py`, localize o TODO `Remove this fallback after confirming the production migration is complete.` e remova o bloco que procura e serve arquivos em `PRIVATE_UPLOAD_FOLDER` e `UPLOAD_FOLDER` quando não encontra o documento no banco. Faça isso somente após confirmar que todos os documentos necessários estão em `documentos_privados`, que o acesso administrativo foi validado e que há backup restaurável. Remova o TODO junto com o fallback e publique essa limpeza em um novo merge/deploy; não a inclua antes da migração ser comprovada.
