@@ -16,6 +16,7 @@ from utils.db import (
 )
 from utils.security import generate_csrf_token
 from utils.presence import online_users
+from utils.environment import get_app_env, is_protected_env, normalize_app_env
 from routes import auth_bp, public_bp
 
 
@@ -52,21 +53,21 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
 ADMIN_USER_TYPE = "admin"
 
 PORT = int(os.getenv("PORT", "5000"))
-APP_ENV = os.getenv(
-    "APP_ENV",
-    os.getenv("FLASK_ENV", "development"),
-).strip().lower()
-DEVELOPMENT = APP_ENV in {"dev", "development"}
-DEBUG = os.getenv("FLASK_DEBUG", "1" if DEVELOPMENT else "0") == "1"
+APP_ENV = get_app_env()
+DEVELOPMENT = APP_ENV == "development"
+_debug_requested = os.getenv("FLASK_DEBUG", "1" if DEVELOPMENT else "0").lower() in {"1", "true", "yes", "on"}
+if is_protected_env() and _debug_requested:
+    raise RuntimeError("FLASK_DEBUG nao pode ser habilitado em ambiente protegido.")
+DEBUG = DEVELOPMENT and _debug_requested
 
 
 def configure_security_settings(flask_app, app_env, secret_key, socket_origins):
-    normalized_env = (app_env or "").strip().lower()
-    is_production = normalized_env in {"prod", "production"}
+    normalized_env = normalize_app_env(app_env)
+    is_protected = normalized_env not in {"dev", "development", "test", "testing"}
     resolved_secret = (secret_key or "").strip()
 
     if not resolved_secret:
-        if is_production:
+        if is_protected:
             raise RuntimeError("SECRET_KEY é obrigatória em produção.")
         resolved_secret = secrets.token_hex(32)
         print(
@@ -78,8 +79,7 @@ def configure_security_settings(flask_app, app_env, secret_key, socket_origins):
     flask_app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=normalized_env
-        not in {"dev", "development", "test", "testing"},
+        SESSION_COOKIE_SECURE=normalized_env not in {"development", "test"},
     )
 
     origins = [
@@ -87,7 +87,7 @@ def configure_security_settings(flask_app, app_env, secret_key, socket_origins):
         for origin in (socket_origins or "").split(",")
         if origin.strip()
     ]
-    if is_production and (not origins or "*" in origins):
+    if is_protected and (not origins or "*" in origins):
         raise RuntimeError(
             "SOCKET_ALLOWED_ORIGINS deve conter domínios explícitos em produção."
         )
@@ -184,6 +184,7 @@ def open_browser(port=PORT):
     )
 
 
-with app.app_context():
-    init_db()
-    ensure_admin_user()
+if os.getenv("ZENVIX_SKIP_STARTUP_INIT") != "1":
+    with app.app_context():
+        init_db()
+        ensure_admin_user()

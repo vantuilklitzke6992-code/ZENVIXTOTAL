@@ -74,8 +74,10 @@
                     </div>
                 </div>
                 <div class="chat-card-action">
-                    <a href="{{ url_for('iniciar_conversa', partner_id=phone_contact.id) }}"
-                        class="button button-primary chat-contact-button">Conversar</a>
+                    <form method="post" action="{{ url_for('iniciar_conversa', partner_id=phone_contact.id) }}">
+                        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="button button-primary chat-contact-button">Conversar</button>
+                    </form>
                 </div>
             </div>
         </section>
@@ -108,7 +110,8 @@
                         {% if conversation.unread_count %}<span class="status-pill">{{ conversation.unread_count
                             }}</span>{% endif %}
                     </div>
-                </a>
+                </button>
+                </form>
                 {% endfor %}
             </div>
         </section>
@@ -123,28 +126,18 @@
             <h2>Iniciar conversa</h2>
             <div class="chat-list">
                 {% for contact in contacts %}
-                <a href="{{ url_for('iniciar_conversa', partner_id=contact.id) }}" class="chat-list-item"
-                    data-user-id="{{ contact.id }}">
-                    <div class="avatar avatar-large {% if contact.foto_perfil or contact.logo_empresa %}avatar-image{% endif %}"
-                        {% if contact.foto_perfil or contact.logo_empresa
-                        %}style="background-image:url('/static/uploads/{{ contact.foto_perfil or contact.logo_empresa }}')"
-                        {% endif %}>
-                        {% if not contact.foto_perfil and not contact.logo_empresa %}{{ (contact.empresa_nome or
-                        contact.nome)[0]|upper }}{% endif %}
+                <form method="post" action="{{ url_for('iniciar_conversa', partner_id=contact.id) }}" class="chat-list-item chat-list-item-form" data-user-id="{{ contact.id }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                    <div class="avatar avatar-large {% if contact.foto_perfil or contact.logo_empresa %}avatar-image{% endif %}" {% if contact.foto_perfil or contact.logo_empresa %}style="background-image:url('/static/uploads/{{ contact.foto_perfil or contact.logo_empresa }}')"{% endif %}>
+                        {% if not contact.foto_perfil and not contact.logo_empresa %}{{ (contact.empresa_nome or contact.nome)[0]|upper }}{% endif %}
                     </div>
                     <div class="chat-summary">
-                        <div class="chat-summary-top">
-                            <strong>{{ contact.empresa_nome or contact.nome }}</strong>
-                            <span>{{ 'Empresa' if contact.tipo == 'empresa' else 'Usuário' }}</span>
-                        </div>
+                        <div class="chat-summary-top"><strong>{{ contact.empresa_nome or contact.nome }}</strong><span>{{ 'Empresa' if contact.tipo == 'empresa' else 'Usu?rio' }}</span></div>
                         <p>{{ contact.tipo|capitalize }}</p>
                     </div>
-                    <div class="chat-side-meta">
-                        <span
-                            class="presence-label {{ 'online' if contact.status_online == 'online' else 'offline' }}">{{
-                            'Online' if contact.status_online == 'online' else 'Offline' }}</span>
-                    </div>
-                </a>
+                    <div class="chat-side-meta"><span class="presence-label {{ 'online' if contact.status_online == 'online' else 'offline' }}">{{ 'Online' if contact.status_online == 'online' else 'Offline' }}</span></div>
+                    <button type="submit" class="button button-secondary">Conversar</button>
+                </form>
                 {% endfor %}
             </div>
         </section>

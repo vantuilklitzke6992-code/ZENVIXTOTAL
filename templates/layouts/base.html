@@ -23,7 +23,7 @@
 </head>
 
 <body data-authenticated="{{ 'true' if session.get('user_id') else 'false' }}"
-    data-user-id="{{ session.get('user_id') or '' }}">{% block header %}{% include "components/header.html" %}{%
+    data-user-id="{{ session.get('user_id') or '' }}" data-csrf-token="{{ csrf_token }}">{% block header %}{% include "components/header.html" %}{%
     endblock %}
     <div id="chat-notification" class="chat-notification-banner" hidden></div>
     <main class="page-container {% block main_class %}{% endblock %}">{% include

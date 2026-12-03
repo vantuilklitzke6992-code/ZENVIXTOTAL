@@ -100,8 +100,13 @@ def _make_users_and_service(status="Em andamento", client_flag=0, professional_f
 
 
 def _set_session(client, user_id, user_type):
+    with app.app_context():
+        auth_version = get_db().execute(
+            "SELECT auth_version FROM usuarios WHERE id = ?", (user_id,)
+        ).fetchone()["auth_version"]
     with client.session_transaction() as session:
         session["_csrf_token"] = "test-token"
+        session["auth_version"] = auth_version
         session["user_id"] = user_id
         session["user_type"] = user_type
         session["user_name"] = "Usuário teste"

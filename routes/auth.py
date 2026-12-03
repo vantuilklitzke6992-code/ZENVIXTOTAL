@@ -16,10 +16,50 @@ from utils.uploads import inspect_upload
 import json
 import os
 import re
+import hashlib
+import hmac
+import time
 from functools import lru_cache
 
 auth_bp = Blueprint("auth", __name__)
 INITIAL_REGISTRATION_CITY = "São Gabriel da Palha"
+LOGIN_WINDOW_SECONDS = 900
+LOGIN_ACCOUNT_LIMIT = 15
+LOGIN_PAIR_LIMIT = 7
+
+
+def _login_rate_keys(email, source):
+    secret = str(current_app.secret_key).encode("utf-8")
+    account = hmac.new(
+        secret, f"account:{email}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    account_source = hmac.new(
+        secret, f"source:{email}:{source}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return account, account_source
+
+
+def _record_login_attempt(db, email, source):
+    """Persist an account and account/source counter, shared across workers."""
+    now = int(time.time())
+    account_key, pair_key = _login_rate_keys(email, source)
+    counts = []
+    for key in (account_key, pair_key):
+        row = db.execute(
+            "INSERT INTO login_rate_limits (key_hash, window_started, attempts) "
+            "VALUES (?, ?, 1) ON CONFLICT(key_hash) DO UPDATE SET "
+            "attempts = CASE WHEN window_started < ? THEN 1 ELSE attempts + 1 END, "
+            "window_started = CASE WHEN window_started < ? THEN ? ELSE window_started END "
+            "RETURNING attempts",
+            (key, now, now - LOGIN_WINDOW_SECONDS, now - LOGIN_WINDOW_SECONDS, now),
+        ).fetchone()
+        counts.append(row["attempts"])
+    db.execute(
+        "DELETE FROM login_rate_limits WHERE window_started < ?",
+        (now - 86400,),
+    )
+    db.commit()
+    return (account_key, pair_key), counts
 
 
 def _normalize_document(value, digit_count, formatted_pattern):
@@ -498,6 +538,7 @@ def cadastro():
             session["user_name"] = nome
             session["user_type"] = tipo
             session["approval_status"] = approval_status
+            session["auth_version"] = 0
 
             online_users.add(user_id)
 
@@ -563,6 +604,20 @@ def login():
             return redirect(url_for("auth.login"))
 
         db = get_db()
+        if len(email) > 254:
+            flash("E-mail ou senha invalidos.", "error")
+            return redirect(url_for("auth.login"))
+
+        rate_keys, attempt_counts = _record_login_attempt(
+            db, email, request.remote_addr or "unknown"
+        )
+        if (
+            attempt_counts[0] > LOGIN_ACCOUNT_LIMIT
+            or attempt_counts[1] > LOGIN_PAIR_LIMIT
+        ):
+            flash("Muitas tentativas. Tente novamente em alguns minutos.", "error")
+            return render_template("auth/login.html"), 429
+
 
         user = db.execute(
             "SELECT * FROM usuarios WHERE email = ?",
@@ -576,11 +631,19 @@ def login():
             )
             return redirect(url_for("auth.login"))
 
+        if user["approval_status"] != "Ativo":
+            flash("Conta pendente, recusada ou removida nÃ£o pode iniciar sessÃ£o.", "error")
+            return redirect(url_for("auth.login"))
+
+        db.execute(
+            "DELETE FROM login_rate_limits WHERE key_hash IN (?, ?)", rate_keys
+        )
         session.clear()
         session["user_id"] = user["id"]
         session["user_name"] = user["nome"]
         session["user_type"] = user["tipo"]
         session["approval_status"] = user["approval_status"] or "Ativo"
+        session["auth_version"] = int(user["auth_version"] or 0)
 
         online_users.add(user["id"])
 

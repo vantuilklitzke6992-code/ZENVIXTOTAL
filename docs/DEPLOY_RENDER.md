@@ -1,5 +1,7 @@
 # Deploy no Render
 
+> **Aviso de auditoria:** este é um roteiro histórico preservado, não o procedimento atual verificado. O cabeçalho diz que publica `correcoes-seguranca`, mas `.github/workflows/deploy.yml` só constrói a imagem e chama o deploy hook quando o push é para `limpeza-tcc`; push em `correcoes-seguranca` executa apenas testes. Afirmações sobre plano gratuito e disco efêmero também dependem do serviço contratado e não foram verificadas. Use [DEPLOY.md](DEPLOY.md) para os requisitos confirmados pelo código e confira a configuração atual do Render antes de qualquer operação.
+
 Este roteiro publica a branch `correcoes-seguranca` no serviço web do Render e migra documentos legados. Substitua cada placeholder pelos dados reais do projeto; não salve segredos no repositório.
 
 ## 1. Faça e confira o backup
@@ -54,3 +56,7 @@ O script copia os documentos válidos para `documentos_privados` e não apaga os
 ## 6. Remova o fallback após a migração
 
 Em `app.py`, localize o TODO `Remove this fallback after confirming the production migration is complete.` e remova o bloco que procura e serve arquivos em `PRIVATE_UPLOAD_FOLDER` e `UPLOAD_FOLDER` quando não encontra o documento no banco. Faça isso somente após confirmar que todos os documentos necessários estão em `documentos_privados`, que o acesso administrativo foi validado e que há backup restaurável. Remova o TODO junto com o fallback e publique essa limpeza em um novo merge/deploy; não a inclua antes da migração ser comprovada.
+
+## Validacao do workflow (03/12/2026)
+
+O workflow usa `curl --fail` para que HTTP 4xx/5xx falhe o job sem imprimir o corpo da resposta. Depois de acionar o webhook, testa `RENDER_HEALTHCHECK_URL` (variavel de Actions) por ate quatro minutos quando configurada. Sem essa variavel, o job confirma somente a aceitacao do webhook e registra que a saude da aplicacao nao foi verificada. Nenhum deploy foi executado nesta alteracao.

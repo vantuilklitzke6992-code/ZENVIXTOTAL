@@ -25,8 +25,8 @@ def test_documento_novo_so_e_servido_pela_rota_de_admin(tmp_path, monkeypatch):
         user_id = cursor.lastrowid
         admin_email = f"admin-upload-{uuid.uuid4().hex}@example.test"
         admin_cursor = db.execute(
-            "INSERT INTO usuarios (nome, email, senha, tipo) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO usuarios (nome, email, senha, tipo, approval_status) "
+            "VALUES (?, ?, ?, ?, 'Ativo')",
             ("Admin Upload", admin_email, "not-a-real-password", "admin"),
         )
         admin_id = admin_cursor.lastrowid
@@ -46,6 +46,7 @@ def test_documento_novo_so_e_servido_pela_rota_de_admin(tmp_path, monkeypatch):
         with client.session_transaction() as session:
             session["user_id"] = admin_id
             session["user_type"] = "admin"
+            session["auth_version"] = 0
 
         private_response = client.get(
             f"/admin/documento/{user_id}/profissional"
@@ -104,7 +105,7 @@ def test_recusa_ou_remocao_apaga_documentos_sem_apagar_usuario(
             ("Conta preservada", email, "unused", "profissional", filename, "Pendente"),
         ).lastrowid
         admin_id = db.execute(
-            "INSERT INTO usuarios (nome, email, senha, tipo) VALUES (?, ?, ?, ?)",
+            "INSERT INTO usuarios (nome, email, senha, tipo, approval_status) VALUES (?, ?, ?, ?, 'Ativo')",
             ("Admin cleanup", admin_email, "unused", "admin"),
         ).lastrowid
         db.execute(
@@ -118,6 +119,7 @@ def test_recusa_ou_remocao_apaga_documentos_sem_apagar_usuario(
     with app.test_client() as client:
         with client.session_transaction() as session:
             session["user_id"] = admin_id
+            session["auth_version"] = 0
             session["_csrf_token"] = "cleanup-token"
         response = client.post(
             route.format(user_id=user_id),
@@ -138,7 +140,7 @@ def test_recusa_ou_remocao_apaga_documentos_sem_apagar_usuario(
         ).fetchone() is None
 
 
-def test_processar_solicitacao_lgpd_apaga_documento_e_preserva_usuario(
+def test_processar_solicitacao_anonymizes_identity_and_removes_assets(
     tmp_path, monkeypatch
 ):
     filename = f"{uuid.uuid4().hex}.pdf"
@@ -147,6 +149,8 @@ def test_processar_solicitacao_lgpd_apaga_documento_e_preserva_usuario(
     legacy_folder = tmp_path / "legacy"
     legacy_folder.mkdir()
     (legacy_folder / filename).write_bytes(b"legacy document")
+    (legacy_folder / "profile.png").write_bytes(b"profile")
+    (legacy_folder / "logo.png").write_bytes(b"logo")
     monkeypatch.setattr(app_module, "UPLOAD_FOLDER", str(legacy_folder))
     monkeypatch.setattr(app_module, "PRIVATE_UPLOAD_FOLDER", str(tmp_path / "private"))
 
@@ -154,12 +158,12 @@ def test_processar_solicitacao_lgpd_apaga_documento_e_preserva_usuario(
         db = get_db()
         user_id = db.execute(
             "INSERT INTO usuarios "
-            "(nome, email, senha, telefone, tipo, documento, deletion_requested) "
-            "VALUES (?, ?, ?, ?, ?, ?, 1)",
-            ("Pedido LGPD", email, "unused", "2799999999", "cliente", filename),
+            "(nome, email, senha, telefone, tipo, documento, foto_perfil, logo_empresa, deletion_requested) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            ("Pedido LGPD", email, "unused", "2799999999", "cliente", filename, "profile.png", "logo.png"),
         ).lastrowid
         admin_id = db.execute(
-            "INSERT INTO usuarios (nome, email, senha, tipo) VALUES (?, ?, ?, ?)",
+            "INSERT INTO usuarios (nome, email, senha, tipo, approval_status) VALUES (?, ?, ?, ?, 'Ativo')",
             ("Admin LGPD", admin_email, "unused", "admin"),
         ).lastrowid
         db.execute(
@@ -173,6 +177,7 @@ def test_processar_solicitacao_lgpd_apaga_documento_e_preserva_usuario(
     with app.test_client() as client:
         with client.session_transaction() as session:
             session["user_id"] = admin_id
+            session["auth_version"] = 0
             session["_csrf_token"] = "deletion-token"
         response = client.post(
             f"/admin/processar-exclusao/{user_id}",
@@ -181,18 +186,23 @@ def test_processar_solicitacao_lgpd_apaga_documento_e_preserva_usuario(
 
     assert response.status_code == 302
     assert not (legacy_folder / filename).exists()
+    assert not (legacy_folder / "profile.png").exists()
+    assert not (legacy_folder / "logo.png").exists()
     with app.app_context():
         db = get_db()
         retained_user = db.execute(
-            "SELECT deletion_requested, approval_status, nome, email, telefone "
+            "SELECT deletion_requested, approval_status, auth_version, nome, email, telefone, foto_perfil, logo_empresa "
             "FROM usuarios WHERE id = ?",
             (user_id,),
         ).fetchone()
         assert retained_user["deletion_requested"] == 0
         assert retained_user["approval_status"] == "Removado"
-        assert retained_user["nome"] == "Pedido LGPD"
-        assert retained_user["email"] == email
-        assert retained_user["telefone"] == "2799999999"
+        assert retained_user["auth_version"] == 1
+        assert retained_user["nome"] == f"Conta removida {user_id}"
+        assert retained_user["email"] == f"deleted-{user_id}@invalid.invalid"
+        assert retained_user["telefone"] is None
+        assert retained_user["foto_perfil"] is None
+        assert retained_user["logo_empresa"] is None
         assert db.execute(
             "SELECT 1 FROM documentos_privados WHERE usuario_id = ?", (user_id,)
         ).fetchone() is None

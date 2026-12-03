@@ -94,8 +94,13 @@ def _make_service_and_users(status="Em andamento"):
 
 
 def _set_session(client, user_id, user_type):
+    with app.app_context():
+        auth_version = get_db().execute(
+            "SELECT auth_version FROM usuarios WHERE id = ?", (user_id,)
+        ).fetchone()["auth_version"]
     with client.session_transaction() as session:
         session["_csrf_token"] = "test-token"
+        session["auth_version"] = auth_version
         session["user_id"] = user_id
         session["user_type"] = user_type
         session["user_name"] = "Usuário teste"
@@ -179,7 +184,9 @@ def test_chat_privado_cria_conversa_e_salva_mensagem():
 
     with app.test_client() as client:
         _set_session(client, user_id, "cliente")
-        response = client.get(f"/conversar/{partner_id}")
+        response = client.post(
+            f"/conversar/{partner_id}", data={"_csrf_token": "test-token"}
+        )
         assert response.status_code == 302
         with app.app_context():
             db = get_db()

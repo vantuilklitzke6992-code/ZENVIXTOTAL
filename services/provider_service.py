@@ -55,7 +55,7 @@ def get_providers(search=None, category=None, city=None, online_only=False):
             GROUP BY profissional_id
         ) availability ON availability.profissional_id = u.id
         WHERE u.tipo IN ('profissional', 'empresa')
-          AND (u.approval_status = 'Ativo' OR u.approval_status IS NULL)
+          AND u.approval_status = 'Ativo'
     """
     filters = []
     params = []

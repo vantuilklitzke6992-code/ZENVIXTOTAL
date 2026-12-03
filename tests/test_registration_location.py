@@ -91,11 +91,18 @@ def test_registration_stores_canonical_initial_city(
         db = get_db()
         try:
             row = db.execute(
-                "SELECT cidade FROM usuarios WHERE email = ?",
+                "SELECT id, cidade FROM usuarios WHERE email = ?",
                 (email,),
             ).fetchone()
             assert row is not None
             assert row["cidade"] == "São Gabriel da Palha"
         finally:
-            db.execute("DELETE FROM usuarios WHERE email = ?", (email,))
+            cleanup_user = db.execute(
+                "SELECT id FROM usuarios WHERE email = ?", (email,)
+            ).fetchone()
+            if cleanup_user:
+                user_id = cleanup_user["id"]
+                db.execute("DELETE FROM documentos_privados WHERE usuario_id = ?", (user_id,))
+                db.execute("DELETE FROM usuario_categorias WHERE usuario_id = ?", (user_id,))
+                db.execute("DELETE FROM usuarios WHERE id = ?", (user_id,))
             db.commit()

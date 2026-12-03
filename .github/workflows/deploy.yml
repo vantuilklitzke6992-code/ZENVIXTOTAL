@@ -60,5 +60,23 @@ jobs:
 
     steps:
       - name: Acionar deploy do Render
-        run: curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          RENDER_HEALTHCHECK_URL: ${{ vars.RENDER_HEALTHCHECK_URL }}
+        run: |
+          test -n "$RENDER_DEPLOY_HOOK"
+          curl --fail --silent --show-error --output /dev/null --request POST "$RENDER_DEPLOY_HOOK"
+          echo "Solicitação de deploy aceita pelo webhook do Render."
+          if [ -n "$RENDER_HEALTHCHECK_URL" ]; then
+            for attempt in $(seq 1 24); do
+              if curl --fail --silent --show-error --output /dev/null "$RENDER_HEALTHCHECK_URL"; then
+                echo "Health check da aplicação respondeu com sucesso."
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "A aplicação não ficou saudável dentro do tempo de espera." >&2
+            exit 1
+          fi
+          echo "Health check não configurado; apenas a aceitação do webhook foi validada." >&2
 

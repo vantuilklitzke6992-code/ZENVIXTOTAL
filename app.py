@@ -17,6 +17,7 @@ from io import BytesIO
 import sqlite3
 import os
 import threading
+import uuid
 
 from utils.app_init import (
     app,
@@ -29,9 +30,19 @@ from utils.app_init import (
     UPLOAD_FOLDER,
     PRIVATE_UPLOAD_FOLDER,
 )
-from utils.db import get_db, close_db, integrity_error_types
+from utils.db import (
+    begin_serialized_write,
+    get_db,
+    close_db,
+    integrity_error_types,
+)
 from utils.security import generate_csrf_token, validate_csrf_token
-from utils.presence import online_users
+from utils.presence import (
+    online_users,
+    register_socket,
+    socket_connection_count,
+    unregister_socket,
+)
 from services.provider_service import (
     enrich_provider,
     get_availability_for_user,
@@ -53,6 +64,18 @@ def get_user_by_id(user_id):
     return db.execute("SELECT * FROM usuarios WHERE id = ?", (user_id,)).fetchone()
 
 
+def get_authenticated_socket_user():
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
+    user = get_user_by_id(user_id)
+    if not user or user["approval_status"] != "Ativo":
+        return None
+    if int(user["auth_version"] or 0) != int(session.get("auth_version", -1)):
+        return None
+    return user
+
+
 @app.context_processor
 def inject_header_user():
     """Provides the signed-in user's existing avatar fields to the shared header."""
@@ -63,7 +86,7 @@ def is_provider_active(user):
     return bool(
         user
         and user["tipo"] in ("profissional", "empresa")
-        and (user["approval_status"] or "Ativo") == "Ativo"
+        and user["approval_status"] == "Ativo"
     )
 
 
@@ -122,96 +145,90 @@ def _service_value(service, key, default=None):
 
 
 def normalize_service_status(service):
+    """Return a recognized status; unknown persisted values stay invalid."""
     status = (_service_value(service, "status") or "Pendente").strip()
-    if status == "Aguardando confirmação":
-        return status
-    if status == "Concluído":
-        return status
-    if status == "Cancelado":
-        return status
-    if status in ("Aceito", "Em andamento", "Pendente"):
-        return status
-    return status
+    known = {
+        "Pendente", "Negociando", "Aceito", "Em andamento",
+        "Aguardando confirmação", "Concluído", "Recusado", "Cancelado",
+    }
+    return status if status in known else None
 
 
 def get_service_state(service):
-    status = normalize_service_status(service)
-    if status == "Cancelado":
-        return "Cancelado"
-    if status == "Concluído":
-        return "Concluído"
-    if status == "Aguardando confirmação":
-        return "Aguardando confirmação"
-    if status in ("Aceito", "Em andamento"):
-        return status
-    return "Pendente"
-
-
-def calculate_service_effective_status(service):
-    if (_service_value(service, "status") or "").strip() == "Cancelado":
-        return "Cancelado"
-    if (_service_value(service, "status") or "").strip() == "Concluído":
-        return "Concluído"
-    if bool(_service_value(service, "cliente_confirmou_conclusao")) and bool(
-        _service_value(service, "profissional_confirmou_conclusao")
-    ):
-        return "Concluído"
-    if bool(_service_value(service, "cliente_confirmou_conclusao")) or bool(
-        _service_value(service, "profissional_confirmou_conclusao")
-    ):
-        return "Aguardando confirmação"
     return normalize_service_status(service)
 
 
+def calculate_service_effective_status(service):
+    status = normalize_service_status(service)
+    if status is None or status in {"Cancelado", "Concluído", "Recusado"}:
+        return status
+    client_confirmed = bool(_service_value(service, "cliente_confirmou_conclusao"))
+    provider_confirmed = bool(_service_value(service, "profissional_confirmou_conclusao"))
+    if client_confirmed and provider_confirmed:
+        return "Concluído"
+    if client_confirmed or provider_confirmed:
+        return "Aguardando confirmação"
+    return status
+
+
+SERVICE_TRANSITIONS = {
+    "Pendente": {"Pendente", "Aceito", "Recusado", "Cancelado"},
+    "Negociando": {"Negociando", "Aceito", "Recusado", "Cancelado"},
+    "Aceito": {"Aceito", "Em andamento", "Cancelado"},
+    "Em andamento": {"Em andamento", "Aguardando confirmação", "Cancelado"},
+    "Aguardando confirmação": {"Aguardando confirmação", "Concluído", "Cancelado"},
+    "Concluído": {"Concluído"},
+    "Recusado": {"Recusado"},
+    "Cancelado": {"Cancelado"},
+}
+
+ACTIVE_SERVICE_STATUSES = (
+    "Pendente", "Aceito", "Em andamento", "Aguardando confirmação", "Negociando",
+)
+
+
+def get_active_service_for_pair(db, client_id, provider_id):
+    placeholders = ", ".join("?" for _ in ACTIVE_SERVICE_STATUSES)
+    return db.execute(
+        "SELECT id FROM servicos WHERE cliente_id = ? AND profissional_id = ? "
+        f"AND status IN ({placeholders}) ORDER BY id DESC LIMIT 1",
+        (client_id, provider_id, *ACTIVE_SERVICE_STATUSES),
+    ).fetchone()
+
+
 def service_is_transition_allowed(current_status, new_status):
-    current_status = normalize_service_status({"status": current_status})
-    if current_status == "Concluído" and new_status != "Concluído":
-        return False
-    if current_status == "Cancelado" and new_status != "Cancelado":
-        return False
-    if current_status == "Pendente" and new_status not in {
-        "Pendente",
-        "Aceito",
-        "Cancelado",
-    }:
-        return False
-    if current_status == "Aceito" and new_status not in {
-        "Aceito",
-        "Em andamento",
-        "Cancelado",
-    }:
-        return False
-    if current_status == "Em andamento" and new_status not in {
-        "Em andamento",
-        "Aguardando confirmação",
-        "Cancelado",
-    }:
-        return False
-    if current_status == "Aguardando confirmação" and new_status not in {
-        "Aguardando confirmação",
-        "Concluído",
-        "Cancelado",
-    }:
-        return False
-    return True
+    current = normalize_service_status({"status": current_status})
+    return current is not None and new_status in SERVICE_TRANSITIONS.get(current, set())
 
 
 def service_can_be_cancelled(service):
     status = calculate_service_effective_status(service)
-    return status not in {"Concluído", "Cancelado"}
+    return status in {
+        "Pendente", "Negociando", "Aceito", "Em andamento",
+        "Aguardando confirmação",
+    }
 
 
 def validate_service_value(value):
-    if value is None:
+    from decimal import Decimal, InvalidOperation
+
+    if value is None or (isinstance(value, str) and not value.strip()):
         return None, None
     try:
-        numeric_value = float(value)
-    except (TypeError, ValueError):
-        return None, "Valor inválido."
+        numeric_value = Decimal(str(value).strip())
+    except (TypeError, ValueError, InvalidOperation):
+        return None, "Valor invalido."
+    if not numeric_value.is_finite():
+        return None, "Informe um valor finito."
     if numeric_value < 0:
-        return None, "O valor não pode ser negativo."
-    return numeric_value, None
-
+        return None, "Valor negativo nao permitido."
+    if numeric_value > Decimal("999999999.99"):
+        return None, "O valor excede o limite permitido."
+    try:
+        rounded_value = numeric_value.quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None, "Valor invalido."
+    return float(rounded_value), None
 
 def get_favorite_providers(client_id):
     db = get_db()
@@ -610,16 +627,7 @@ def get_unread_conversation_count(conversation_id, user_id):
     return row["total"] if row else 0
 
 
-def mark_conversation_messages_read(conversation_id, user_id):
-    db = get_db()
-    db.execute(
-        "UPDATE conversa_mensagens SET lida = 1 WHERE conversa_id = ? AND remetente_id != ? AND lida = 0",
-        (conversation_id, user_id),
-    )
-    db.commit()
-
-
-@app.route("/conversar/<int:partner_id>")
+@app.route("/conversar/<int:partner_id>", methods=["POST"])
 def iniciar_conversa(partner_id):
     if "user_id" not in session:
         flash("Faça login para conversar com este usuário.", "error")
@@ -635,6 +643,7 @@ def iniciar_conversa(partner_id):
         flash("Usuário não encontrado.", "error")
         return redirect(url_for("profissionais"))
 
+    begin_serialized_write("conversas")
     conversation_id = get_conversation_for_participants(user_id, partner_id)
     if conversation_id is None:
         db = get_db()
@@ -740,7 +749,6 @@ def visualizar_conversa(conversation_id):
         return redirect(url_for("visualizar_conversa", conversation_id=conversation_id))
 
     unread_count = get_unread_conversation_count(conversation_id, user_id)
-    mark_conversation_messages_read(conversation_id, user_id)
     messages = get_conversation_messages(conversation_id)
 
     other_user_id = next(
@@ -831,8 +839,13 @@ def user_has_reviewed_service(service_id):
 @app.before_request
 def before_request():
     g.header_user = None
+    if request.method not in {"GET", "HEAD", "OPTIONS", "TRACE"}:
+        if not validate_csrf_token():
+            abort(400, description="CSRF token ausente ou invÃ¡lido.")
     if request.endpoint == "static":
         static_filename = request.view_args.get("filename", "")
+        if os.path.basename(static_filename).startswith(".deletion-"):
+            abort(404)
         if static_filename.startswith("uploads/"):
             upload_name = os.path.basename(static_filename)
             is_private_document = get_db().execute(
@@ -849,12 +862,21 @@ def before_request():
         return
 
     user = get_user_by_id(user_id)
-    if user:
-        g.header_user = user
-        online_users.add(user["id"])
-        session["approval_status"] = user["approval_status"] or "Ativo"
-        session["user_name"] = user["nome"]
-        session["user_type"] = user["tipo"]
+    if not user:
+        session.clear()
+        return
+    approval = user["approval_status"]
+    if approval != "Ativo" or int(user["auth_version"] or 0) != int(session.get("auth_version", -1)):
+        session.clear()
+        if request.endpoint not in {"auth.login", "auth.cadastro", "public.home", "static"}:
+            flash("Sua conta ou sessÃ£o nÃ£o estÃ¡ mais ativa. Entre novamente.", "error")
+            return redirect(url_for("auth.login"))
+        return
+    g.header_user = user
+    online_users.add(user["id"])
+    session["approval_status"] = approval
+    session["user_name"] = user["nome"]
+    session["user_type"] = user["tipo"]
 
 
 @app.errorhandler(413)
@@ -881,6 +903,17 @@ def service_worker():
     return response
 
 
+@app.get("/healthz")
+def healthcheck():
+    """Readiness probe for the web process and configured database connection."""
+    try:
+        get_db().execute("SELECT 1").fetchone()
+    except Exception:
+        app.logger.exception("Health check dependency failed")
+        return {"status": "unhealthy"}, 503
+    return {"status": "ok"}, 200
+
+
 # Public and auth routes are provided by blueprints in routes/public.py and routes/auth.py.
 
 
@@ -902,16 +935,17 @@ def forgot_password():
     return render_template("forgot_password.html")
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     if session.get("user_id"):
         user_id = session["user_id"]
-        online_users.discard(user_id)
-        db = get_db()
-        db.execute(
-            "UPDATE usuarios SET status_online = 'offline' WHERE id = ?", (user_id,)
-        )
-        db.commit()
+        if socket_connection_count(user_id) == 0:
+            online_users.discard(user_id)
+            db = get_db()
+            db.execute(
+                "UPDATE usuarios SET status_online = 'offline' WHERE id = ?", (user_id,)
+            )
+            db.commit()
     session.clear()
     flash("Você saiu da sessão.", "success")
     return redirect(url_for("public.home"))
@@ -1034,7 +1068,7 @@ def admin_approve_user(user_id):
         return redirect(url_for("admin_panel"))
 
     db = get_db()
-    db.execute("UPDATE usuarios SET approval_status = 'Ativo' WHERE id = ?", (user_id,))
+    db.execute("UPDATE usuarios SET approval_status = 'Ativo', auth_version = coalesce(auth_version, 0) + 1 WHERE id = ?", (user_id,))
     db.commit()
     flash("Usuário aprovado com sucesso.", "success")
     return redirect(url_for("admin_panel"))
@@ -1336,7 +1370,7 @@ def admin_remove_user(user_id):
     db = get_db()
     legacy_filenames = _delete_user_documents(db, user)
     db.execute(
-        "UPDATE usuarios SET approval_status = 'Removado', status_online = 'offline' WHERE id = ?",
+        "UPDATE usuarios SET approval_status = 'Removado', status_online = 'offline', auth_version = coalesce(auth_version, 0) + 1 WHERE id = ?",
         (user_id,),
     )
     db.commit()
@@ -1353,6 +1387,9 @@ def add_availability():
 
     if "user_id" not in session or session.get("user_type") != "profissional":
         flash("Apenas profissionais podem cadastrar disponibilidade.", "error")
+        return redirect(url_for("dashboard_profissional"))
+
+    if not is_provider_active(get_user_by_id(session["user_id"])):
         return redirect(url_for("dashboard_profissional"))
 
     dia_semana = request.form.get("dia_semana", "").strip()
@@ -1403,6 +1440,9 @@ def add_company_service():
         flash("Apenas empresas podem cadastrar serviços.", "error")
         return redirect(url_for("dashboard_empresa"))
 
+    if not is_provider_active(get_user_by_id(session["user_id"])):
+        return redirect(url_for("dashboard_empresa"))
+
     titulo = request.form.get("titulo", "").strip()
     descricao = request.form.get("descricao", "").strip()
     valor = request.form.get("valor", "").strip()
@@ -1411,10 +1451,9 @@ def add_company_service():
         flash("Preencha título e descrição do serviço.", "error")
         return redirect(url_for("dashboard_empresa"))
 
-    try:
-        valor_real = float(valor) if valor else None
-    except ValueError:
-        flash("Valor inválido.", "error")
+    valor_real, value_error = validate_service_value(valor)
+    if value_error:
+        flash(value_error, "error")
         return redirect(url_for("dashboard_empresa"))
 
     db = get_db()
@@ -1466,7 +1505,7 @@ def admin_reject_user(user_id):
 
     legacy_filenames = _delete_user_documents(db, user)
     db.execute(
-        "UPDATE usuarios SET approval_status = 'Recusado', rejection_reason = ? WHERE id = ?",
+        "UPDATE usuarios SET approval_status = 'Recusado', rejection_reason = ?, auth_version = coalesce(auth_version, 0) + 1 WHERE id = ?",
         (motivo or "Requisição recusada.", user_id),
     )
     db.commit()
@@ -1476,10 +1515,10 @@ def admin_reject_user(user_id):
 
 
 def _delete_user_documents(db, user):
-    # LGPD document cleanup does not anonymize name, email, or telephone.
+    # Collect verification documents and public identity files for cleanup.
     legacy_filenames = {
         os.path.basename(user[field])
-        for field in ("documento", "documento_empresa")
+        for field in ("documento", "documento_empresa", "foto_perfil", "logo_empresa")
         if user[field]
     }
     private_files = db.execute(
@@ -1502,8 +1541,9 @@ def _delete_unreferenced_legacy_files(db, user_id, filenames):
     for filename in filenames:
         still_referenced = db.execute(
             "SELECT 1 FROM usuarios WHERE id != ? "
-            "AND (documento = ? OR documento_empresa = ?) LIMIT 1",
-            (user_id, filename, filename),
+            "AND (documento = ? OR documento_empresa = ? "
+            "OR foto_perfil = ? OR logo_empresa = ?) LIMIT 1",
+            (user_id, filename, filename, filename, filename),
         ).fetchone()
         if still_referenced:
             continue
@@ -1511,6 +1551,48 @@ def _delete_unreferenced_legacy_files(db, user_id, filenames):
             path = os.path.join(folder, filename)
             if os.path.isfile(path):
                 os.remove(path)
+
+
+def _stage_unreferenced_legacy_files(db, user_id, filenames):
+    """Atomically move unshared files aside until the DB transaction commits."""
+    staged = []
+    try:
+        for filename in filenames:
+            still_referenced = db.execute(
+                "SELECT 1 FROM usuarios WHERE id != ? "
+                "AND (documento = ? OR documento_empresa = ? "
+                "OR foto_perfil = ? OR logo_empresa = ?) LIMIT 1",
+                (user_id, filename, filename, filename, filename),
+            ).fetchone()
+            if still_referenced:
+                continue
+            for folder in (PRIVATE_UPLOAD_FOLDER, UPLOAD_FOLDER):
+                source = os.path.join(folder, filename)
+                if not os.path.isfile(source):
+                    continue
+                target = os.path.join(
+                    folder, f".deletion-{uuid.uuid4().hex}-{filename}"
+                )
+                os.replace(source, target)
+                staged.append((source, target))
+        return staged
+    except OSError:
+        _restore_staged_files(staged)
+        raise
+
+
+def _restore_staged_files(staged):
+    for source, target in reversed(staged):
+        if os.path.exists(target):
+            os.replace(target, source)
+
+
+def _finalize_staged_files(staged):
+    for _source, target in staged:
+        try:
+            os.remove(target)
+        except OSError:
+            app.logger.exception("Falha ao limpar arquivo de exclusao anonimizado")
 
 
 @app.route("/admin/processar-exclusao/<int:user_id>", methods=["POST"])
@@ -1529,15 +1611,37 @@ def admin_process_deletion_request(user_id):
         return redirect(url_for("admin_panel"))
 
     db = get_db()
+    if user["tipo"] == ADMIN_USER_TYPE:
+        flash("Uma conta administrativa n??o pode ser processada por este fluxo.", "error")
+        return redirect(url_for("admin_panel"))
+
     legacy_filenames = _delete_user_documents(db, user)
-    # TODO: Keep the historical status spelling "Removado" pending status cleanup.
-    db.execute(
-        "UPDATE usuarios SET approval_status = 'Removado', "
-        "status_online = 'offline', deletion_requested = 0 WHERE id = ?",
-        (user_id,),
-    )
-    db.commit()
-    _delete_unreferenced_legacy_files(db, user_id, legacy_filenames)
+    staged_files = []
+    try:
+        # Keep relation-bearing history; erase direct identity and revoke cookies.
+        db.execute(
+            "UPDATE usuarios SET approval_status = 'Removado', status_online = 'offline', "
+            "deletion_requested = 0, auth_version = coalesce(auth_version, 0) + 1, "
+            "nome = ?, email = ?, senha = ?, telefone = NULL, cidade = NULL, estado = NULL, bairro = NULL, "
+            "bio = NULL, especialidade = NULL, empresa_nome = NULL, cpf = NULL, cnpj = NULL, "
+            "foto_perfil = NULL, logo_empresa = NULL, documento = NULL, documento_empresa = NULL "
+            "WHERE id = ?",
+            (
+                f"Conta removida {user_id}",
+                f"deleted-{user_id}@invalid.invalid",
+                generate_password_hash(uuid.uuid4().hex),
+                user_id,
+            ),
+        )
+        staged_files = _stage_unreferenced_legacy_files(db, user_id, legacy_filenames)
+        db.commit()
+    except Exception:
+        db.rollback()
+        _restore_staged_files(staged_files)
+        app.logger.exception("Falha ao processar exclusao; transacao revertida")
+        flash("Nao foi possivel concluir a solicitacao. Tente novamente.", "error")
+        return redirect(url_for("admin_panel"))
+    _finalize_staged_files(staged_files)
     flash("Solicitação de exclusão processada.", "success")
     return redirect(url_for("admin_panel"))
 
@@ -1580,6 +1684,7 @@ def recusar_servico(service_id):
         flash("Apenas prestadores podem recusar serviços.", "error")
         return redirect(url_for("dashboard_profissional"))
 
+    begin_serialized_write("servicos")
     service = get_service_by_id(service_id)
     if not service or service["profissional_id"] != session["user_id"]:
         flash("Serviço não encontrado ou sem permissão.", "error")
@@ -1654,12 +1759,13 @@ def alterar_senha():
 
         db = get_db()
         db.execute(
-            "UPDATE usuarios SET senha = ? WHERE id = ?",
+            "UPDATE usuarios SET senha = ?, auth_version = coalesce(auth_version, 0) + 1 WHERE id = ?",
             (generate_password_hash(nova_senha), session["user_id"]),
         )
         db.commit()
+        session.clear()
         flash("Senha atualizada com sucesso.", "success")
-        return redirect(url_for("perfil"))
+        return redirect(url_for("auth.login"))
 
     return render_template("alterar_senha.html")
 
@@ -1801,10 +1907,10 @@ def solicitar_servico(provider_id):
         return redirect(url_for("profissionais"))
 
     provider = get_user_by_id(provider_id)
-    if not provider or provider["tipo"] == "cliente":
+    if not provider or provider["tipo"] not in {"profissional", "empresa"}:
         flash("Profissional ou empresa não encontrado(a).", "error")
         return redirect(url_for("profissionais"))
-    if provider["approval_status"] != "Ativo":
+    if not is_provider_active(provider):
         flash("Este profissional ainda não está disponível para solicitações.", "error")
         return redirect(url_for("profissionais"))
 
@@ -1860,10 +1966,10 @@ def solicitar_servico(provider_id):
             )
 
         db = get_db()
-        existing_service = db.execute(
-            "SELECT id FROM servicos WHERE cliente_id = ? AND profissional_id = ? AND status IN ('Pendente', 'Em andamento', 'Negociando') ORDER BY id DESC LIMIT 1",
-            (session["user_id"], provider_id),
-        ).fetchone()
+        begin_serialized_write("servicos")
+        existing_service = get_active_service_for_pair(
+            db, session["user_id"], provider_id
+        )
         if existing_service:
             flash(
                 "Já existe um serviço em andamento com este prestador. Acesse o chat do serviço existente.",
@@ -1965,6 +2071,8 @@ def propor_valor_servico(service_id):
         flash("Faça login para propor um novo valor.", "error")
         return redirect(url_for("auth.login"))
 
+    begin_serialized_write("servicos")
+    begin_serialized_write("servico_propostas_valor")
     service = get_service_by_id(service_id)
     if not service:
         flash("Serviço não encontrado.", "error")
@@ -2015,6 +2123,8 @@ def aceitar_proposta_valor(service_id, proposal_id):
         flash("Faça login para responder à proposta.", "error")
         return redirect(url_for("auth.login"))
 
+    begin_serialized_write("servicos")
+    begin_serialized_write("servico_propostas_valor")
     service = get_service_by_id(service_id)
     proposal = get_value_proposal_by_id(proposal_id)
     if not service or not proposal or proposal["servico_id"] != service_id:
@@ -2093,6 +2203,8 @@ def recusar_proposta_valor(service_id, proposal_id):
         flash("Faça login para responder à proposta.", "error")
         return redirect(url_for("auth.login"))
 
+    begin_serialized_write("servicos")
+    begin_serialized_write("servico_propostas_valor")
     service = get_service_by_id(service_id)
     proposal = get_value_proposal_by_id(proposal_id)
     if not service or not proposal or proposal["servico_id"] != service_id:
@@ -2153,6 +2265,7 @@ def atualizar_status_servico(service_id):
         )
         return redirect(url_for("meus_servicos"))
 
+    begin_serialized_write("servicos")
     service = get_service_by_id(service_id)
     if not service or service["profissional_id"] != session["user_id"]:
         flash("Serviço não encontrado ou sem permissão.", "error")
@@ -2163,7 +2276,6 @@ def atualizar_status_servico(service_id):
         "Aceito",
         "Em andamento",
         "Aguardando confirmação",
-        "Concluído",
     ):
         flash("Status inválido.", "error")
         return redirect(url_for("meus_servicos"))
@@ -2181,7 +2293,6 @@ def atualizar_status_servico(service_id):
         return redirect(url_for("meus_servicos"))
     if current_status == "Em andamento" and new_status not in {
         "Aguardando confirmação",
-        "Concluído",
     }:
         flash(
             "O serviço deve passar para confirmação de conclusão após estar em andamento.",
@@ -2209,6 +2320,7 @@ def confirmar_conclusao_service(service_id):
         flash("Faça login para confirmar a conclusão.", "error")
         return redirect(url_for("auth.login"))
 
+    begin_serialized_write("servicos")
     service = get_service_by_id(service_id)
     if not service:
         flash("Serviço não encontrado.", "error")
@@ -2273,6 +2385,7 @@ def cancelar_servico(service_id):
         flash("Faça login para cancelar o serviço.", "error")
         return redirect(url_for("auth.login"))
 
+    begin_serialized_write("servicos")
     service = get_service_by_id(service_id)
     if not service:
         flash("Serviço não encontrado.", "error")
@@ -2307,6 +2420,8 @@ def avaliar(service_id):
         flash("Faça login para avaliar um serviço.", "error")
         return redirect(url_for("auth.login"))
 
+    if request.method == "POST":
+        begin_serialized_write("servicos")
     service = get_service_by_id(service_id)
     if not service or service["cliente_id"] != session["user_id"]:
         flash("Serviço não encontrado ou sem permissão.", "error")
@@ -2324,6 +2439,11 @@ def avaliar(service_id):
         if not validate_csrf_token():
             flash("Token de segurança inválido. Tente novamente.", "error")
             return render_template("avaliar.html", service=service)
+
+        begin_serialized_write("avaliacoes")
+        if user_has_reviewed_service(service_id):
+            flash("Este serviço já foi avaliado.", "info")
+            return redirect(url_for("meus_servicos"))
 
         nota = request.form.get("nota", "")
         comentario = request.form.get("comentario", "").strip()
@@ -2357,31 +2477,32 @@ def avaliar(service_id):
 
 @socketio.on("connect")
 def handle_connect(auth=None):
-    if session.get("user_id"):
-        user = get_user_by_id(session["user_id"])
-        if user:
-            online_users.add(user["id"])
-            db = get_db()
-            db.execute(
-                "UPDATE usuarios SET status_online = 'online', ultimo_acesso = datetime('now') WHERE id = ?",
-                (user["id"],),
-            )
-            db.commit()
-            join_room("global")
-            join_room(f"user_{user['id']}")
-            socketio.emit(
-                "usuario_online",
-                {"id": user["id"], "nome": user["nome"], "tipo": user["tipo"]},
-                to="global",
-            )
+    user = get_authenticated_socket_user()
+    if not user:
+        return False
+    register_socket(user["id"], request.sid)
+    db = get_db()
+    db.execute(
+        "UPDATE usuarios SET status_online = 'online', ultimo_acesso = datetime('now') WHERE id = ?",
+        (user["id"],),
+    )
+    db.commit()
+    join_room("global")
+    join_room(f"user_{user['id']}")
+    socketio.emit(
+        "usuario_online",
+        {"id": user["id"], "nome": user["nome"], "tipo": user["tipo"]},
+        to="global",
+    )
 
 
 @socketio.on("join_conversation")
 def handle_join_conversation(payload):
-    conversation_id = payload.get("conversation_id") if payload else None
-    user_id = session.get("user_id")
+    user = get_authenticated_socket_user()
+    conversation_id = payload.get("conversation_id") if isinstance(payload, dict) else None
+    user_id = user["id"] if user else None
 
-    if not user_id or not conversation_id:
+    if not user_id or type(conversation_id) is not int or conversation_id <= 0:
         return
 
     db = get_db()
@@ -2395,8 +2516,8 @@ def handle_join_conversation(payload):
 
 @socketio.on("disconnect")
 def handle_disconnect():
-    user_id = session.get("user_id")
-    if user_id:
+    user_id, remaining_connections = unregister_socket(request.sid)
+    if user_id and remaining_connections == 0:
         online_users.discard(user_id)
         db = get_db()
         db.execute(
@@ -2409,10 +2530,11 @@ def handle_disconnect():
 
 @socketio.on("join_service")
 def handle_join_service(payload):
-    service_id = payload.get("service_id") if payload else None
-    user_id = session.get("user_id")
+    user = get_authenticated_socket_user()
+    service_id = payload.get("service_id") if isinstance(payload, dict) else None
+    user_id = user["id"] if user else None
 
-    if not user_id or not service_id:
+    if not user_id or type(service_id) is not int or service_id <= 0:
         return
 
     service = get_service_by_id(service_id)
@@ -2429,11 +2551,13 @@ def handle_join_service(payload):
 
 @socketio.on("mensagem_lida")
 def handle_mensagem_lida(payload):
-    if not session.get("user_id") or not payload:
+    user = get_authenticated_socket_user()
+    user_id = user["id"] if user else None
+    if not user_id or not isinstance(payload, dict):
         return
 
     conversation_id = payload.get("conversation_id")
-    if not conversation_id:
+    if type(conversation_id) is not int or conversation_id <= 0:
         return
 
     db = get_db()
@@ -2441,10 +2565,21 @@ def handle_mensagem_lida(payload):
         "SELECT usuario_id FROM conversa_participantes WHERE conversa_id = ?",
         (conversation_id,),
     ).fetchall()
+    participant_ids = {row["usuario_id"] for row in participants}
+    if not participants or user_id not in participant_ids:
+        return
 
-    for participant in participants:
+    db.execute(
+        "UPDATE conversa_mensagens SET lida = 1 "
+        "WHERE conversa_id = ? AND remetente_id != ? AND lida = 0",
+        (conversation_id, user_id),
+    )
+    db.commit()
+    safe_payload = {"conversation_id": conversation_id, "user_id": user_id}
+
+    for participant_id in participant_ids:
         socketio.emit(
-            "mensagem_lida", payload, to=f"user_{participant['usuario_id']}"
+            "mensagem_lida", safe_payload, to=f"user_{participant_id}"
         )
 
 

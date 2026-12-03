@@ -18,9 +18,10 @@
             <p>{{ profile.especialidade or ('Empresa de serviços' if profile.tipo == 'empresa' else 'Profissional') }}
                 · {{ profile.cidade or 'Cidade não informada' }}</p>
         </div>{% set is_authenticated = session.get('user_id') %}{% if is_authenticated %}<div class="form-actions"
-            style="justify-content: flex-start; gap: 10px; margin-top: 12px; flex-wrap: wrap;"><a
-                href="{{ url_for('iniciar_conversa', partner_id=profile.id) }}"
-                class="button button-secondary">Conversar</a><a href="/solicitar-servico/{{ profile.id }}"
+            style="justify-content: flex-start; gap: 10px; margin-top: 12px; flex-wrap: wrap;"><form method="post" action="{{ url_for('iniciar_conversa', partner_id=profile.id) }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="button button-secondary">Conversar</button>
+            </form><a href="/solicitar-servico/{{ profile.id }}"
                 class="button button-secondary">Solicitar orçamento</a><a href="/solicitar-servico/{{ profile.id }}"
                 class="button button-primary">Contratar agora</a></div>{%
         else %}<div class="form-actions"

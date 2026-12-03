@@ -1,6 +1,5 @@
 import atexit
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -18,13 +17,19 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import utils.db as db_module
 
-_test_database_directory = Path(tempfile.mkdtemp(prefix="zenvix-tests-"))
-test_database_path = _test_database_directory / "database.db"
+_test_database_fd, _test_database_name = tempfile.mkstemp(
+    prefix="zenvix-tests-", suffix=".db", dir=PROJECT_ROOT
+)
+os.close(_test_database_fd)
+test_database_path = Path(_test_database_name)
 db_module.DATABASE_PATH = str(test_database_path)
 
 
 def _remove_test_database():
-    shutil.rmtree(_test_database_directory, ignore_errors=True)
+    try:
+        test_database_path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 atexit.register(_remove_test_database)

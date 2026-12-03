@@ -29,7 +29,7 @@
             <a href="{{ url_for('perfil') }}"><span class="client-nav-icon"><svg><use href="#client-icon-user"/></svg></span><span>Meu Perfil</span></a>
             <a href="{{ url_for('perfil') }}"><span class="client-nav-icon"><svg><use href="#client-icon-settings"/></svg></span><span>Configurações</span></a>
         </nav>
-        <a class="client-logout" href="{{ url_for('logout') }}"><span class="client-nav-icon"><svg><use href="#client-icon-logout"/></svg></span><span>Sair</span></a>
+        <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><button class="client-logout" type="submit"><span class="client-nav-icon"><svg><use href="#client-icon-logout"/></svg></span><span>Sair</span></button></form>
         <div class="client-sidebar-account-links">
             <a href="{{ url_for('perfil') }}">Editar perfil</a>
             <a href="{{ url_for('alterar_senha') }}">Alterar senha</a>

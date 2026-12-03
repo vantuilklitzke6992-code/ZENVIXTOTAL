@@ -25,7 +25,8 @@ document.addEventListener("DOMContentLoaded", async function () {
     if (document.body.dataset.authenticated === "true") {
         const heartbeatKey = `zenvix-presence:${document.body.dataset.userId}`;
         const sendHeartbeat = () => fetch("/presenca/heartbeat", {
-            method: "POST", credentials: "same-origin", keepalive: true
+            method: "POST", credentials: "same-origin", keepalive: true,
+            headers: { "X-CSRF-Token": document.body.dataset.csrfToken || "" }
         }).catch((error) => {
             console.warn("A atualização da presença falhou:", error);
             return null;

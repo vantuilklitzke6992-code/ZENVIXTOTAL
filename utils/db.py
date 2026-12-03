@@ -6,22 +6,19 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 from flask import current_app, g, has_app_context
 from werkzeug.security import generate_password_hash
+from utils.environment import get_app_env as _get_normalized_app_env
 
 BASE_DIR = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
 
 DATABASE_PATH = os.path.join(BASE_DIR, "database.db")
 FORCE_SQLITE = False
 
-LOCAL_APP_ENVS = {"dev", "development", "test", "testing"}
-PROTECTED_APP_ENVS = {"prod", "production", "staging"}
+LOCAL_APP_ENVS = {"development", "test"}
 
 
 def get_app_env():
     """Return a normalized environment name for database selection."""
-    return os.getenv(
-        "APP_ENV",
-        os.getenv("FLASK_ENV", "development"),
-    ).strip().lower()
+    return _get_normalized_app_env()
 
 
 def _valid_postgres_url(database_url):
@@ -99,7 +96,7 @@ def _resolve_database_settings():
         raise RuntimeError("DATABASE_BACKEND deve ser sqlite ou postgres.")
 
     is_local = app_env in LOCAL_APP_ENVS
-    is_protected = app_env in PROTECTED_APP_ENVS or not is_local
+    is_protected = not is_local
 
     if is_protected:
         if backend == "sqlite" or FORCE_SQLITE:
@@ -338,8 +335,23 @@ def get_db():
         else:
             g.db = sqlite3.connect(DATABASE_PATH)
             g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
 
     return g.db
+
+
+def begin_serialized_write(table):
+    """Serialize check-then-write invariants across threads/processes."""
+    allowed_tables = {
+        "servicos", "servico_propostas_valor", "avaliacoes", "conversas",
+    }
+    if table not in allowed_tables:
+        raise ValueError("Tabela nao permitida para escrita serializada.")
+    db = get_db()
+    if using_postgres():
+        db.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE")
+    elif not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
 
 
 def close_db(e=None):
@@ -396,6 +408,7 @@ def normalize_usuarios_schema():
         "documento_empresa",
         "logo_empresa",
         "approval_status",
+        "auth_version",
         "deletion_requested",
         "rejection_reason",
         "status_online",
@@ -442,6 +455,7 @@ def normalize_usuarios_schema():
             documento_empresa TEXT,
             logo_empresa TEXT,
             approval_status TEXT,
+            auth_version INTEGER NOT NULL DEFAULT 0,
             deletion_requested INTEGER DEFAULT 0,
             rejection_reason TEXT,
             status_online TEXT DEFAULT 'offline',
@@ -625,6 +639,18 @@ def ensure_admin_user():
 
 def init_db():
     db = get_db()
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS login_rate_limits (
+            key_hash TEXT PRIMARY KEY,
+            window_started BIGINT NOT NULL,
+            attempts INTEGER NOT NULL
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_login_rate_limits_window "
+        "ON login_rate_limits(window_started)"
+    )
 
     db.execute("""
         CREATE TABLE IF NOT EXISTS usuarios (
@@ -914,6 +940,9 @@ def init_db():
     add_column_if_missing("usuarios", "documento_empresa", "TEXT")
     add_column_if_missing("usuarios", "logo_empresa", "TEXT")
     add_column_if_missing("usuarios", "approval_status", "TEXT")
+    add_column_if_missing(
+        "usuarios", "auth_version", "INTEGER NOT NULL DEFAULT 0"
+    )
 
     add_column_if_missing(
         "usuarios",

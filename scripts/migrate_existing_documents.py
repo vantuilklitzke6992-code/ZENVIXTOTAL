@@ -3,6 +3,10 @@
 import os
 import sys
 
+# Importing the application for this one-off copy must not run schema/bootstrap
+# initialization. The target schema is a documented precondition for the script.
+os.environ["ZENVIX_SKIP_STARTUP_INIT"] = "1"
+
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 if PROJECT_ROOT not in sys.path:
