@@ -28,11 +28,18 @@
     {% endif %}
 </header>
 {% if not compact_header %}
-<nav class="mobile-bottom-nav" aria-label="Navegação móvel">
-    <a href="/" class="{{ 'active' if request.path == '/' else '' }}"><span aria-hidden="true">⌂</span>Início</a>
-    <a href="/profissionais" class="{{ 'active' if request.path == '/profissionais' else '' }}"><span aria-hidden="true">⌕</span>Buscar</a>
-    <a href="/dashboard" class="{{ 'active' if request.path.startswith('/dashboard') else '' }}"><span aria-hidden="true">▣</span>Pedidos</a>
-    <a href="/chat" class="{{ 'active' if request.path.startswith('/chat') or '/conversa/' in request.path else '' }}"><span aria-hidden="true">◌</span>Chat</a>
-    <a href="/perfil" class="{{ 'active' if request.path == '/perfil' else '' }}"><span aria-hidden="true">●</span>Perfil</a>
+<nav class="mobile-bottom-nav" aria-label="Navega&#231;&#227;o m&#243;vel">
+    <a href="/" class="{{ 'active' if request.path == '/' else '' }}"><span aria-hidden="true">&#8962;</span>In&#237;cio</a>
+    <a href="/profissionais" class="{{ 'active' if request.path == '/profissionais' and not request.args.get('tipo') else '' }}"><span aria-hidden="true">&#9906;</span>Buscar</a>
+    {% if session.get('user_id') %}
+    {% set user_type = session.get('user_type') %}
+    <a href="{{ '/admin' if user_type == 'admin' else '/dashboard' }}" class="{{ 'active' if request.path.startswith('/dashboard') or request.path == '/admin' else '' }}"><span aria-hidden="true">&#9635;</span>{{ 'Pedidos' if user_type == 'cliente' else ('Admin' if user_type == 'admin' else 'Meu painel') }}</a>
+    <a href="/chat" class="{{ 'active' if request.path.startswith('/chat') or '/conversa/' in request.path else '' }}"><span aria-hidden="true">&#9675;</span>Chat</a>
+    <a href="/perfil" class="{{ 'active' if request.path == '/perfil' else '' }}"><span aria-hidden="true">&#9679;</span>Perfil</a>
+    {% else %}
+    <a href="/profissionais?tipo=empresa" class="{{ 'active' if request.path == '/profissionais' and request.args.get('tipo') == 'empresa' else '' }}"><span aria-hidden="true">&#9638;</span>Empresas</a>
+    <a href="/login" class="{{ 'active' if request.path == '/login' else '' }}"><span aria-hidden="true">&#10132;</span>Entrar</a>
+    <a href="/cadastro" class="{{ 'active' if request.path == '/cadastro' else '' }}"><span aria-hidden="true">+</span>Criar conta</a>
+    {% endif %}
 </nav>
 {% endif %}

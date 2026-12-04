@@ -17,6 +17,7 @@ from io import BytesIO
 import sqlite3
 import os
 import threading
+import time
 import uuid
 
 from utils.app_init import (
@@ -40,7 +41,9 @@ from utils.security import generate_csrf_token, validate_csrf_token
 from utils.presence import (
     online_users,
     register_socket,
+    socket_lifecycle_lock,
     socket_connection_count,
+    socket_sids_for_user,
     unregister_socket,
 )
 from services.provider_service import (
@@ -52,6 +55,15 @@ from services.provider_service import (
     get_providers,
     get_service_by_id,
 )
+from utils.home_performance import (
+    create_home_performance_metrics,
+    get_home_performance_metrics,
+    record_home_query,
+)
+
+app.config["HOME_PERF_LOG_ENABLED"] = (
+    os.getenv("ZENVIX_HOME_PERF_LOG", "").strip() == "1"
+)
 
 
 def query_user_by_email(email):
@@ -61,7 +73,18 @@ def query_user_by_email(email):
 
 def get_user_by_id(user_id):
     db = get_db()
-    return db.execute("SELECT * FROM usuarios WHERE id = ?", (user_id,)).fetchone()
+    metrics = get_home_performance_metrics()
+    started = time.perf_counter() if metrics is not None else None
+    user = db.execute(
+        "SELECT * FROM usuarios WHERE id = ?", (user_id,)
+    ).fetchone()
+    if metrics is not None and started is not None:
+        record_home_query(
+            metrics,
+            "auth_sql_ms",
+            (time.perf_counter() - started) * 1000,
+        )
+    return user
 
 
 def get_authenticated_socket_user():
@@ -839,6 +862,11 @@ def user_has_reviewed_service(service_id):
 @app.before_request
 def before_request():
     g.header_user = None
+    if (
+        request.endpoint == "public.home"
+        and app.config["HOME_PERF_LOG_ENABLED"]
+    ):
+        g.home_perf = create_home_performance_metrics(time.perf_counter())
     if request.method not in {"GET", "HEAD", "OPTIONS", "TRACE"}:
         if not validate_csrf_token():
             abort(400, description="CSRF token ausente ou invÃ¡lido.")
@@ -873,6 +901,9 @@ def before_request():
             return redirect(url_for("auth.login"))
         return
     g.header_user = user
+    metrics = get_home_performance_metrics()
+    if metrics is not None:
+        metrics["authenticated"] = True
     online_users.add(user["id"])
     session["approval_status"] = approval
     session["user_name"] = user["nome"]
@@ -1684,10 +1715,23 @@ def recusar_servico(service_id):
         flash("Apenas prestadores podem recusar serviços.", "error")
         return redirect(url_for("dashboard_profissional"))
 
+    user = get_user_by_id(session["user_id"])
+    if not is_provider_active(user):
+        flash(
+            "Seu perfil está pendente de aprovação. Recusa de serviços não está disponível.",
+            "error",
+        )
+        return redirect(url_for("dashboard_profissional"))
+
     begin_serialized_write("servicos")
     service = get_service_by_id(service_id)
     if not service or service["profissional_id"] != session["user_id"]:
         flash("Serviço não encontrado ou sem permissão.", "error")
+        return redirect(url_for("dashboard_profissional"))
+
+    current_status = calculate_service_effective_status(service)
+    if not service_is_transition_allowed(current_status, "Recusado"):
+        flash("Este serviço não pode mais ser recusado.", "error")
         return redirect(url_for("dashboard_profissional"))
 
     db = get_db()
@@ -1758,11 +1802,15 @@ def alterar_senha():
             return render_template("alterar_senha.html")
 
         db = get_db()
-        db.execute(
-            "UPDATE usuarios SET senha = ?, auth_version = coalesce(auth_version, 0) + 1 WHERE id = ?",
-            (generate_password_hash(nova_senha), session["user_id"]),
-        )
-        db.commit()
+        user_id = session["user_id"]
+        with socket_lifecycle_lock:
+            db.execute(
+                "UPDATE usuarios SET senha = ?, auth_version = coalesce(auth_version, 0) + 1 WHERE id = ?",
+                (generate_password_hash(nova_senha), user_id),
+            )
+            db.commit()
+            for sid in socket_sids_for_user(user_id):
+                socketio.server.disconnect(sid, namespace="/")
         session.clear()
         flash("Senha atualizada com sucesso.", "success")
         return redirect(url_for("auth.login"))
@@ -2477,23 +2525,24 @@ def avaliar(service_id):
 
 @socketio.on("connect")
 def handle_connect(auth=None):
-    user = get_authenticated_socket_user()
-    if not user:
-        return False
-    register_socket(user["id"], request.sid)
-    db = get_db()
-    db.execute(
-        "UPDATE usuarios SET status_online = 'online', ultimo_acesso = datetime('now') WHERE id = ?",
-        (user["id"],),
-    )
-    db.commit()
-    join_room("global")
-    join_room(f"user_{user['id']}")
-    socketio.emit(
-        "usuario_online",
-        {"id": user["id"], "nome": user["nome"], "tipo": user["tipo"]},
-        to="global",
-    )
+    with socket_lifecycle_lock:
+        user = get_authenticated_socket_user()
+        if not user:
+            return False
+        register_socket(user["id"], request.sid)
+        db = get_db()
+        db.execute(
+            "UPDATE usuarios SET status_online = 'online', ultimo_acesso = datetime('now') WHERE id = ?",
+            (user["id"],),
+        )
+        db.commit()
+        join_room("global")
+        join_room(f"user_{user['id']}")
+        socketio.emit(
+            "usuario_online",
+            {"id": user["id"], "nome": user["nome"], "tipo": user["tipo"]},
+            to="global",
+        )
 
 
 @socketio.on("join_conversation")

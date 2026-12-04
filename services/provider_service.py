@@ -2,13 +2,20 @@ import threading
 import time
 
 from utils.db import get_db
+from utils.home_performance import HomePerformanceMetrics, record_home_query
 
 
 _presence_cleanup_lock = threading.Lock()
 _last_presence_cleanup = 0.0
 
 
-def get_providers(search=None, category=None, city=None, online_only=False):
+def get_providers(
+    search=None,
+    category=None,
+    city=None,
+    online_only=False,
+    perf_metrics: HomePerformanceMetrics | None = None,
+):
     global _last_presence_cleanup
 
     db = get_db()
@@ -17,12 +24,21 @@ def get_providers(search=None, category=None, city=None, online_only=False):
         with _presence_cleanup_lock:
             now = time.monotonic()
             if now - _last_presence_cleanup >= 60:
+                cleanup_started = (
+                    time.perf_counter() if perf_metrics is not None else None
+                )
                 db.execute(
                     "UPDATE usuarios SET status_online = 'offline' "
                     "WHERE status_online = 'online' "
                     "AND ultimo_acesso < datetime('now', '-5 minutes')"
                 )
                 db.commit()
+                if cleanup_started is not None and perf_metrics is not None:
+                    record_home_query(
+                        perf_metrics,
+                        "presence_cleanup_ms",
+                        (time.perf_counter() - cleanup_started) * 1000,
+                    )
                 _last_presence_cleanup = now
 
     query = """
@@ -85,7 +101,17 @@ def get_providers(search=None, category=None, city=None, online_only=False):
     if filters:
         query += " AND " + " AND ".join(filters)
 
-    return db.execute(query, tuple(params)).fetchall()
+    query_started = (
+        time.perf_counter() if perf_metrics is not None else None
+    )
+    providers = db.execute(query, tuple(params)).fetchall()
+    if query_started is not None and perf_metrics is not None:
+        record_home_query(
+            perf_metrics,
+            "provider_sql_ms",
+            (time.perf_counter() - query_started) * 1000,
+        )
+    return providers
 
 
 def get_provider_rating(provider_id):

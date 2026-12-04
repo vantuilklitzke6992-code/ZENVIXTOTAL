@@ -33,8 +33,8 @@ body:has(main.auth-page) {
     border-right: 1px solid var(--border);
 }
 
-.auth-brand-content h1,
-.auth-brand-content p,
+.auth-brand-title,
+.auth-brand-content p:not(.auth-brand-title),
 .auth-brand-content em,
 .auth-benefits span {
     color: var(--text);
@@ -506,8 +506,8 @@ body:has(main.auth-page) .auth-brand-panel {
     border-color: #dce8f3 !important;
 }
 
-body:has(main.auth-page) .auth-brand-content h1,
-body:has(main.auth-page) .auth-brand-content p,
+body:has(main.auth-page) .auth-brand-title,
+body:has(main.auth-page) .auth-brand-content p:not(.auth-brand-title),
 body:has(main.auth-page) .auth-brand-content em,
 body:has(main.auth-page) .auth-benefits span,
 body:has(main.auth-page) .auth-form-panel,
@@ -1375,14 +1375,14 @@ body:not(:has(main.public-main)) .client-service-thumb {
     z-index: 1;
 }
 
-.auth-brand-content h1 {
+.auth-brand-title {
     font-size: clamp(2.3rem, 4vw, 3.65rem);
     letter-spacing: -.06em;
     line-height: 1.02;
     margin: 16px 0;
 }
 
-.auth-brand-content p {
+.auth-brand-content p:not(.auth-brand-title) {
     color: #CBE9F8;
     line-height: 1.7;
 }
@@ -1671,7 +1671,7 @@ body:not(:has(main.public-main)) .client-service-thumb {
         padding: 30px 24px;
     }
 
-    .auth-brand-content h1 {
+    .auth-brand-title {
         font-size: 2.25rem;
     }
 
@@ -1705,7 +1705,7 @@ body:not(:has(main.public-main)) .client-service-thumb {
         padding: 20px;
     }
 
-    .auth-brand-content h1 {
+    .auth-brand-title {
         font-size: clamp(1.8rem, 5vw, 2.4rem);
     }
 
@@ -1801,15 +1801,15 @@ body:has(main.auth-page) .site-header .header-signup {
 }
 
 .auth-brand-content { max-width: 430px; }
-.auth-brand-content h1 {
+.auth-brand-title {
     color: #fff;
     font-size: clamp(2.55rem, 4.2vw, 3.65rem);
     letter-spacing: -.045em;
     line-height: 1.02;
     margin: 0 0 24px;
 }
-.auth-brand-content h1 strong { color: var(--link); }
-.auth-brand-content p { color: #fff; font-size: 1.05rem; line-height: 1.34; max-width: 330px; }
+.auth-brand-title strong { color: var(--link); }
+.auth-brand-content p:not(.auth-brand-title) { color: #fff; font-size: 1.05rem; line-height: 1.34; max-width: 330px; }
 .auth-benefits { gap: 12px; margin-top: 32px; }
 .auth-benefits span { align-items: center; color: #fff; display: flex; font-size: .86rem; gap: 12px; }
 .auth-benefits b { align-items: center; background: #078bea; border-radius: 50%; display: inline-flex; font-size: 1.35rem; height: 42px; justify-content: center; width: 42px; }
@@ -1899,7 +1899,7 @@ body:has(main.auth-page) .site-header .header-signup {
     body:has(main.auth-page) .site-header .logo img { height: 42px; width: 124px; }
     body:has(main.auth-page) .site-header .header-actions .button { font-size: .72rem; min-height: 36px; padding: 0 9px; }
     .auth-brand-panel { min-height: 300px; padding: 36px 24px 24px; }
-    .auth-brand-content h1 { font-size: 2.45rem; }
+    .auth-brand-title { font-size: 2.45rem; }
     .auth-form-panel { padding: 28px 20px 25px; }
     .auth-social-buttons { grid-template-columns: 1fr; }
     .registration-layout .registration-account-grid { grid-template-columns: 1fr; }
@@ -1926,8 +1926,8 @@ body:has(main.auth-page) .site-header .topbar-nav { gap: 32px; }
 .auth-layout { grid-template-columns: 1.03fr .97fr; min-height: 680px; }
 .auth-brand-panel { min-height: 680px; padding: 88px 48px 42px; }
 .auth-brand-content { max-width: 510px; }
-.auth-brand-content h1 { font-size: clamp(3rem, 4.5vw, 4.35rem); margin-bottom: 29px; }
-.auth-brand-content p { font-size: 1.22rem; max-width: 390px; }
+.auth-brand-title { font-size: clamp(3rem, 4.5vw, 4.35rem); margin-bottom: 29px; }
+.auth-brand-content p:not(.auth-brand-title) { font-size: 1.22rem; max-width: 390px; }
 .auth-benefits { gap: 17px; margin-top: 40px; }
 .auth-benefits span { font-size: 1rem; gap: 15px; }
 .auth-benefits b { font-size: 1.55rem; height: 50px; width: 50px; }
@@ -1982,8 +1982,8 @@ body:has(main.auth-page) .site-header .topbar-nav { gap: 32px; }
     body:has(main.auth-page) .site-header .logo img { height: 44px; width: 126px; }
     .auth-page.page-container { padding-left: 12px; padding-right: 12px; }
     .auth-brand-panel { min-height: 300px; padding: 38px 24px 26px; }
-    .auth-brand-content h1 { font-size: 2.55rem; }
-    .auth-brand-content p { font-size: 1rem; }
+    .auth-brand-title { font-size: 2.55rem; }
+    .auth-brand-content p:not(.auth-brand-title) { font-size: 1rem; }
     .auth-form-panel, .registration-layout .auth-form-panel { padding: 30px 20px 26px; }
     .auth-footer { margin-left: -12px; margin-right: -12px; padding: 22px 20px; }
 }

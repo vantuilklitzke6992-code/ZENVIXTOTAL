@@ -26,6 +26,12 @@ templates. Ele não conecta ao PostgreSQL mesmo que `DATABASE_URL` esteja defini
 Para usar PostgreSQL localmente, defina `DATABASE_BACKEND=postgres` e configure
 `DATABASE_URL`.
 
+Para registrar temporariamente as métricas da rota `/`, defina
+`ZENVIX_HOME_PERF_LOG=1` antes de iniciar a aplicação (no PowerShell:
+`$env:ZENVIX_HOME_PERF_LOG = "1"`). Os logs incluem apenas tempos, contagem de
+consultas, quantidade de prestadores e estado autenticado; remova ou desative
+a variável ao terminar a medição.
+
 O Docker define `APP_ENV=production`, preservando o backend de produção quando
 `DATABASE_URL` estiver configurado. No VS Code, o perfil de execução usa o modo
 de desenvolvimento e não reinstala dependências a cada inicialização.

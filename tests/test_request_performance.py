@@ -1,9 +1,17 @@
+import logging
 import uuid
 
 import app as app_module
 import utils.db as db_module
 from services import provider_service
+from routes import public as public_module
 from utils.db import get_db
+
+
+def _empty_provider_results(**kwargs):
+    if kwargs:
+        assert set(kwargs) == {"perf_metrics"}
+    return []
 
 
 def test_development_uses_sqlite_unless_postgres_is_explicit(monkeypatch):
@@ -176,3 +184,75 @@ def test_online_provider_filter_runs_with_sqlite_syntax():
         finally:
             db.execute("ROLLBACK TO sqlite_online_provider_test")
             db.execute("RELEASE sqlite_online_provider_test")
+
+
+def test_home_performance_log_measures_anonymous_request(monkeypatch, caplog):
+    monkeypatch.setitem(
+        app_module.app.config, "HOME_PERF_LOG_ENABLED", True
+    )
+    monkeypatch.setattr(
+        public_module, "get_providers", _empty_provider_results
+    )
+
+    logger = logging.getLogger("zenvix.home_performance")
+    logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            response = app_module.app.test_client().get("/")
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 200
+    assert "home_perf auth=anonymous" in caplog.text
+    assert "sql_queries=0" in caplog.text
+    assert "providers=0" in caplog.text
+    assert "template_ms=" in caplog.text
+
+
+def test_home_performance_log_counts_authenticated_lookup(monkeypatch, caplog):
+    user_id = -987654
+    user = {
+        "id": user_id,
+        "approval_status": "Ativo",
+        "auth_version": 1,
+        "nome": "Teste",
+        "tipo": "cliente",
+    }
+
+    class FakeDatabase:
+        def execute(self, query, params):
+            assert query == "SELECT * FROM usuarios WHERE id = ?"
+            assert params == (user_id,)
+            return self
+
+        def fetchone(self):
+            return user
+
+    monkeypatch.setitem(
+        app_module.app.config, "HOME_PERF_LOG_ENABLED", True
+    )
+    monkeypatch.setattr(app_module, "get_db", lambda: FakeDatabase())
+    monkeypatch.setattr(
+        public_module, "get_providers", _empty_provider_results
+    )
+
+    try:
+        client = app_module.app.test_client()
+        with client.session_transaction() as user_session:
+            user_session["user_id"] = user_id
+            user_session["auth_version"] = 1
+
+        logger = logging.getLogger("zenvix.home_performance")
+        logger.addHandler(caplog.handler)
+        try:
+            with caplog.at_level(logging.INFO, logger=logger.name):
+                response = client.get("/")
+        finally:
+            logger.removeHandler(caplog.handler)
+
+        assert response.status_code == 200
+        assert "home_perf auth=authenticated" in caplog.text
+        assert "sql_queries=1" in caplog.text
+        assert "auth_sql_ms=" in caplog.text
+    finally:
+        app_module.online_users.discard(user_id)

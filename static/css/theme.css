@@ -413,8 +413,8 @@ body:has(main.auth-page) .auth-form-panel {
     color: #17324e !important;
 }
 
-body:has(main.auth-page) .auth-brand-content h1,
-body:has(main.auth-page) .auth-brand-content p,
+body:has(main.auth-page) .auth-brand-title,
+body:has(main.auth-page) .auth-brand-content p:not(.auth-brand-title),
 body:has(main.auth-page) .auth-brand-content em,
 body:has(main.auth-page) .auth-benefits span,
 body:has(main.auth-page) .auth-form-header h1,

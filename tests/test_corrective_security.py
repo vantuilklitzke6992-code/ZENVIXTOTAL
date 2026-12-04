@@ -37,6 +37,25 @@ def set_session(client, user_id, csrf="csrf-test", version=0):
         session["_csrf_token"] = csrf
 
 
+def make_service(client_id, provider_id, status):
+    with app_module.app.app_context():
+        db = get_db()
+        service_id = db.execute(
+            "INSERT INTO servicos (cliente_id, profissional_id, status) "
+            "VALUES (?, ?, ?) RETURNING id",
+            (client_id, provider_id, status),
+        ).fetchone()["id"]
+        db.commit()
+    return service_id
+
+
+def read_service_status(service_id):
+    with app_module.app.app_context():
+        return get_db().execute(
+            "SELECT status FROM servicos WHERE id = ?", (service_id,)
+        ).fetchone()["status"]
+
+
 @pytest.mark.parametrize("value,valid", [
     (None, True), ("", True), ("  ", True), ("0", True),
     ("10.25", True), ("-1", False), ("NaN", False),
@@ -104,6 +123,112 @@ def test_provider_cannot_skip_both_completion_confirmations():
         assert row["status"] == "Em andamento"
         assert row["cliente_confirmou_conclusao"] == 0
         assert row["profissional_confirmou_conclusao"] == 0
+
+
+@pytest.mark.parametrize("status", ["Pendente", "Negociando"])
+def test_provider_can_refuse_service_only_from_allowed_states(status):
+    client_id, _, _ = make_user("cliente")
+    provider_id, _, _ = make_user("profissional")
+    service_id = make_service(client_id, provider_id, status)
+
+    with app_module.app.test_client() as client:
+        set_session(client, provider_id)
+        response = client.post(
+            f"/servico/{service_id}/recusar",
+            data={"_csrf_token": "csrf-test"},
+        )
+
+    assert response.status_code == 302
+    assert read_service_status(service_id) == "Recusado"
+
+
+@pytest.mark.parametrize("status", [
+    "Aceito",
+    "Em andamento",
+    "Aguardando confirmação",
+    "Concluído",
+    "Cancelado",
+    "Recusado",
+])
+def test_provider_cannot_refuse_service_from_disallowed_states(status):
+    client_id, _, _ = make_user("cliente")
+    provider_id, _, _ = make_user("profissional")
+    service_id = make_service(client_id, provider_id, status)
+
+    with app_module.app.test_client() as client:
+        set_session(client, provider_id)
+        response = client.post(
+            f"/servico/{service_id}/recusar",
+            data={"_csrf_token": "csrf-test"},
+        )
+
+    assert response.status_code == 302
+    assert read_service_status(service_id) == status
+
+
+def test_non_owner_cannot_refuse_service():
+    client_id, _, _ = make_user("cliente")
+    owner_id, _, _ = make_user("profissional")
+    other_provider_id, _, _ = make_user("profissional")
+    service_id = make_service(client_id, owner_id, "Pendente")
+
+    with app_module.app.test_client() as client:
+        set_session(client, other_provider_id)
+        response = client.post(
+            f"/servico/{service_id}/recusar",
+            data={"_csrf_token": "csrf-test"},
+        )
+
+    assert response.status_code == 302
+    assert read_service_status(service_id) == "Pendente"
+
+
+def test_client_cannot_refuse_service_as_provider():
+    client_id, _, _ = make_user("cliente")
+    provider_id, _, _ = make_user("profissional")
+    service_id = make_service(client_id, provider_id, "Pendente")
+
+    with app_module.app.test_client() as client:
+        set_session(client, client_id)
+        response = client.post(
+            f"/servico/{service_id}/recusar",
+            data={"_csrf_token": "csrf-test"},
+        )
+
+    assert response.status_code == 302
+    assert read_service_status(service_id) == "Pendente"
+
+
+def test_inactive_provider_cannot_refuse_service():
+    client_id, _, _ = make_user("cliente")
+    provider_id, _, _ = make_user("profissional", approval="Pendente")
+    service_id = make_service(client_id, provider_id, "Pendente")
+
+    with app_module.app.test_client() as client:
+        set_session(client, provider_id)
+        response = client.post(
+            f"/servico/{service_id}/recusar",
+            data={"_csrf_token": "csrf-test"},
+        )
+
+    assert response.status_code == 302
+    assert read_service_status(service_id) == "Pendente"
+
+
+def test_refusing_service_requires_valid_csrf_token():
+    client_id, _, _ = make_user("cliente")
+    provider_id, _, _ = make_user("profissional")
+    service_id = make_service(client_id, provider_id, "Pendente")
+
+    with app_module.app.test_client() as client:
+        set_session(client, provider_id)
+        response = client.post(
+            f"/servico/{service_id}/recusar",
+            data={"_csrf_token": "invalid-token"},
+        )
+
+    assert response.status_code == 400
+    assert read_service_status(service_id) == "Pendente"
 
 
 def test_only_approved_provider_types_are_eligible():
