@@ -42,6 +42,9 @@
         </div>
         <div class="form-actions">
             <button type="submit" class="button button-primary">Atualizar perfil</button>
+            {% if config.OIDC_AVAILABLE_PROVIDERS %}
+            <a href="/auth/oidc/methods" class="button button-secondary">Métodos de acesso</a>
+            {% endif %}
             <a href="/dashboard" class="button button-secondary">Voltar ao painel</a>
         </div>
     </form>

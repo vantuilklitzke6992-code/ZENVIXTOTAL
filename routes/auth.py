@@ -624,7 +624,7 @@ def login():
             (email,),
         ).fetchone()
 
-        if not user or not check_password_hash(user["senha"], senha):
+        if not user or not user["senha"] or not check_password_hash(user["senha"], senha):
             flash(
                 "E-mail ou senha inválidos.",
                 "error",

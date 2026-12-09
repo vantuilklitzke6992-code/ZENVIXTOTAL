@@ -1,0 +1,50 @@
+{% extends "layouts/base.html" %}
+
+{% block title %}Métodos de acesso | Zenvix Connect{% endblock %}
+{% block main_class %}account-methods-page{% endblock %}
+
+{% block content %}
+<section class="form-card account-methods-card">
+    <h1>Métodos de acesso</h1>
+    <p>Gerencie os provedores vinculados à sua conta Zenvix.</p>
+
+    {% if pending_confirmation %}
+    <form method="post" action="/auth/oidc/methods/confirm" class="form-group">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="transaction_id" value="{{ pending_confirmation.id }}">
+        <p><strong>Confirmação pendente:</strong> vincular o provedor {{ pending_confirmation.provider|capitalize }}.</p>
+        <button type="submit" class="button button-primary">Confirmar vinculação</button>
+    </form>
+    {% endif %}
+
+    <h2>Identidades vinculadas</h2>
+    {% if identities %}
+    {% for identity in identities %}
+    <div class="account-method-row">
+        <strong>{{ identity.provider|capitalize }}</strong>
+        <form method="post" action="/auth/oidc/methods/unlink">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="provider" value="{{ identity.provider }}">
+            <label for="current_password_{{ identity.provider }}">Senha atual</label>
+            <input id="current_password_{{ identity.provider }}" name="current_password" type="password" autocomplete="current-password" required>
+            <button type="submit" class="button button-secondary">Desvincular</button>
+        </form>
+    </div>
+    {% endfor %}
+    {% else %}
+    <p>Nenhum provedor vinculado.</p>
+    {% endif %}
+
+    <h2>Vincular provedor</h2>
+    {% for provider in available_providers %}
+    <form method="post" action="/auth/oidc/{{ provider }}/link" class="account-method-link">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <label for="link_password_{{ provider }}">Senha atual</label>
+        <input id="link_password_{{ provider }}" name="current_password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="button button-primary">Vincular {{ provider|capitalize }}</button>
+    </form>
+    {% else %}
+    <p>A vinculação externa não está configurada.</p>
+    {% endfor %}
+</section>
+{% endblock %}

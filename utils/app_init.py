@@ -17,7 +17,9 @@ from utils.db import (
 from utils.security import generate_csrf_token
 from utils.presence import online_users
 from utils.environment import get_app_env, is_protected_env, normalize_app_env
+from utils.oidc_config import configure_oidc
 from routes import auth_bp, public_bp
+from routes.oidc import oidc_bp
 
 
 BASE_DIR = os.path.abspath(
@@ -100,7 +102,7 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static"),
 )
 
-app.config["ASSET_VERSION"] = "1.3"
+app.config["ASSET_VERSION"] = "1.12"
 app.config["APP_ENV"] = APP_ENV
 SOCKET_ALLOWED_ORIGINS = configure_security_settings(
     app,
@@ -117,6 +119,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0 if DEVELOPMENT else 31536000
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 app.config["PRIVATE_UPLOAD_FOLDER"] = PRIVATE_UPLOAD_FOLDER
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
+configure_oidc(app)
 
 socketio = SocketIO(
     app,
@@ -126,6 +129,7 @@ socketio = SocketIO(
 
 app.register_blueprint(public_bp)
 app.register_blueprint(auth_bp)
+app.register_blueprint(oidc_bp)
 
 
 @app.context_processor

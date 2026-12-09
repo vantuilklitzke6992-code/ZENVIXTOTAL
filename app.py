@@ -1651,6 +1651,14 @@ def admin_process_deletion_request(user_id):
     try:
         # Keep relation-bearing history; erase direct identity and revoke cookies.
         db.execute(
+            "DELETE FROM oidc_transactions WHERE usuario_id = ?",
+            (user_id,),
+        )
+        db.execute(
+            "DELETE FROM external_identities WHERE usuario_id = ?",
+            (user_id,),
+        )
+        db.execute(
             "UPDATE usuarios SET approval_status = 'Removado', status_online = 'offline', "
             "deletion_requested = 0, auth_version = coalesce(auth_version, 0) + 1, "
             "nome = ?, email = ?, senha = ?, telefone = NULL, cidade = NULL, estado = NULL, bairro = NULL, "

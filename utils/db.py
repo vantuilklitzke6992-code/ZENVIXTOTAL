@@ -652,6 +652,7 @@ def init_db():
         "ON login_rate_limits(window_started)"
     )
 
+
     db.execute("""
         CREATE TABLE IF NOT EXISTS usuarios (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -675,6 +676,51 @@ def init_db():
             approval_status TEXT
         )
     """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS external_identities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            usuario_id INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            issuer TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            created_at BIGINT NOT NULL,
+            last_used_at BIGINT,
+            FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
+            UNIQUE (issuer, subject)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS oidc_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purpose TEXT NOT NULL,
+            usuario_id INTEGER,
+            provider TEXT NOT NULL,
+            state_hash TEXT NOT NULL UNIQUE,
+            nonce_hash TEXT NOT NULL,
+            nonce_ciphertext TEXT NOT NULL,
+            code_verifier_ciphertext TEXT NOT NULL,
+            browser_binding_hash TEXT NOT NULL,
+            auth_version INTEGER,
+            redirect_key TEXT NOT NULL,
+            created_at BIGINT NOT NULL,
+            expires_at BIGINT NOT NULL,
+            consumed_at BIGINT,
+            confirmation_expires_at BIGINT,
+            confirmation_consumed_at BIGINT,
+            candidate_issuer_ciphertext TEXT,
+            candidate_subject_ciphertext TEXT,
+            FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_external_identities_usuario "
+        "ON external_identities(usuario_id, provider)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_oidc_transactions_expiry "
+        "ON oidc_transactions(expires_at)"
+    )
 
     document_blob_type = "BYTEA" if using_postgres() else "BLOB"
     db.execute(f"""
